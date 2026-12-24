@@ -150,7 +150,24 @@ async function onGate() {
 }
 
 /* ---------- الدخول إلى لعبة ---------- */
+/* ملء الشاشة في اللعبة: الجوال يُخفي شريط المتصفح ما دام الطالب في اللعبة. والآيفون لا يسمح بذلك إلا لمن فتح المنصة من أيقونةٍ أضيفت من عنوانها الجديد، فتظهر له الطريقة */
+function onFull(on) {
+  const d = document, el = d.documentElement, cur = d.fullscreenElement || d.webkitFullscreenElement;
+  if (!matchMedia('(hover:none) and (pointer:coarse)').matches) return;
+  try {
+    if (on && !cur) { const f = el.requestFullscreen || el.webkitRequestFullscreen; if (f) Promise.resolve(f.call(el, {navigationUI:'hide'})).catch(() => {}); }
+    else if (!on && cur) Promise.resolve((d.exitFullscreen || d.webkitExitFullscreen).call(d)).catch(() => {});
+  } catch (e) {}
+  const old = $('#onFsTip'); if (old) old.remove(); if (!on || !/iPhone|iPod/.test(navigator.userAgent)) return;
+  const bar = () => innerWidth > innerHeight ? Math.min(screen.width, screen.height) - innerHeight : Math.max(screen.width, screen.height) - innerHeight;
+  if (bar() < 24) return;   // لا شريط فوقها: هي بملء الشاشة أصلاً
+  try { if (sessionStorage.getItem('onFsTip')) return; sessionStorage.setItem('onFsTip', '1'); } catch (e) {}
+  const t = d.createElement('div'); t.id = 'onFsTip';
+  t.innerHTML = `<b>لتظهر اللعبة بملء الشاشة</b><ol><li>احذف أيقونة المنصة القديمة من شاشة جوالك.</li><li>افتح متصفح سفاري، واكتب في الأعلى: <bdi>iste3dad.com</bdi></li><li>اضغط زر المشاركة (مربّع يخرج منه سهم إلى الأعلى).</li><li>اختر «إضافة إلى الشاشة الرئيسية»، ثم «إضافة».</li><li>افتح المنصة من الأيقونة الجديدة.</li></ol><button type="button">حسنًا</button>`;
+  t.querySelector('button').onclick = () => t.remove(); d.body.appendChild(t);
+}
 async function onJoin(rid, listen) {
+  onFull(true);
   if (ON.room || ON.joining) return; ON.joining = true;
   try {
     if (!(await onGate())) return; const R = await onRead(rid);
@@ -172,7 +189,7 @@ async function onJoin(rid, listen) {
     X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`));
     await ON.db.set(`rooms/${rid}/players/${ME.uid}`, me);
     onLogIn(X).catch(e => console.warn('log', e)); onRoomOpen(X);
-  } catch (e) { console.error(e); toast('تعذّر الدخول: ' + errMsg(e)); } finally { ON.joining = false; }
+  } catch (e) { console.error(e); toast('تعذّر الدخول: ' + errMsg(e)); } finally { ON.joining = false; if (!ON.room) onFull(false); }
 }
 function onRoomOpen(X) {
   const p = 'rooms/' + X.id + '/', L = (q, cb) => X.off.push(ON.db.on(p + q, v => { if (ON.room === X) cb(v); }));
@@ -216,6 +233,7 @@ function onBar(X, N, play) {
 const onWho = X => onFrame({k:'who', list:onCars(X).filter(p => p.u !== ME.uid).map(p => ({u:p.u, n:p.n, t:p.tm}))});
 function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room); } }
 async function onLeave(quiet, msg) {
+  onFull(false);
   const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv); clearInterval(X.qi);
   Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); });
   $('#ogFrame').src = 'about:blank'; if (msg) toast(msg, 4000);
