@@ -29,3 +29,5 @@
 .onsws.big .onsw{font-size:22px;padding:10px 18px}
 .onbulk{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.onb2{display:inline-flex;gap:6px;align-items:center}
 .ogbar .btn.red{background:#dc2626;color:#fff;border-color:#dc2626}.ogbar .btn.ghost{background:rgba(148,163,184,.25);color:#fff;border-color:transparent}
+.ogp.say{background:#16a34a!important;color:#fff}
+@media(max-width:700px),(max-height:540px){.ogbar{font-size:16px;padding:3px 10px}.ogbar .ogrow{gap:8px}.ogbar .ogp{font-size:15px;white-space:nowrap}#scrOGame:not(.playing) .ogt{flex-wrap:nowrap;overflow-x:auto;margin:3px 0;scrollbar-width:none}.ogt>b{white-space:nowrap}}

@@ -64,6 +64,8 @@ const onName = () => { const n = onIsT() ? 'أ. ' + String((TD.vt && TD.vt.name)
 /* ---------- الألعاب ---------- */
 const onPl = r => Object.entries((r && r.players) || {}).map(([u, p]) => Object.assign({u}, p)).filter(p => p && p.n);
 const onCars = r => onPl(r).filter(p => !p.w);
+/* المعلم الذي يشاهد بلا لعب: اسمه ظاهر للجميع (أما انتقاله بين سيارات الطلاب فلا يُرسَل لأحد) */
+const onEyes = r => { const L = onPl(r).filter(p => p.w); return L.length ? `<div class="ogt">${L.map(p => `<span class="ogp t">👁 ${esc(p.n)} (يشاهد)</span>`).join('')}</div>` : ''; };
 const onSide = (r, s) => onCars(r).filter(p => p.tm === s);
 async function onRead(rid) { const R = {id:rid}, P = ['meta', 'players', 'st']; (await Promise.all(P.map(k => ON.db.get(`rooms/${rid}/${k}`)))).forEach((v, i) => R[P[i]] = v); return R; }
 /* حيّة: فيها أحد، أو فتحها المعلم وينتظر، أو فُتحت الآن */
@@ -158,12 +160,12 @@ function onTick(X) {
   onFrame({k:'go', on:play, txt:N.txt}); onBar(X, N, play);
 }
 function onBar(X, N, play) {
-  const m = X.meta, T = m.type !== 'solo', chip = p => `<span class="ogp${p.tm ? ' ' + p.tm : ''}${p.t ? ' t' : ''}">${esc(p.n)}</span>`;
+  const m = X.meta, T = m.type !== 'solo', say = new Set(Object.values(X.talk || {}).filter(v => v && ON.db.now() - v.at < 11500).map(v => v.u)), chip = p => `<span class="ogp${p.tm ? ' ' + p.tm : ''}${p.t ? ' t' : ''}${say.has(p.u) ? ' say' : ''}">${say.has(p.u) ? '🎙️ ' : ''}${esc(p.n)}</span>`;
   const list = T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(X, s))} (${onSide(X, s).length})</b>${onSide(X, s).map(chip).join('')}</div>`).join('') : `<div class="ogt">${onCars(X).map(chip).join('')}</div>`;
   $('#ogTitle').textContent = m.type === 'vs' ? `⚔️ ${m.names.a} × ${m.names.b}` : '🎮 ' + ON_KINDS[m.type];
   $('#ogCount').textContent = `${onCars(X).length} / ${ON.MAX}`; $('#ogState').textContent = play ? '🟢 اللعبة جارية' : '⏳ ' + N.txt; $('#ogState').className = play ? 'go' : '';
-  $('#ogList').innerHTML = list;
-  $('#scrOGame').classList.toggle('playing', (play || X.listen) && !X.show); $('#ogMore').textContent = !X.show ? '👥 اللاعبون' : '▲ إخفاء'; $('#ogMore').hidden = !play && !X.listen;
+  $('#ogList').innerHTML = onEyes(X) + list;
+  $('#scrOGame').classList.toggle('playing', (play || X.listen) && !X.show); $('#ogMore').textContent = !X.show ? '👥 اللاعبون' + (!X.listen && onPl(X).some(p => p.w) ? ' · 👁 المعلم يشاهد' : '') : '▲ إخفاء'; $('#ogMore').hidden = !play && !X.listen;
 }
 const onWho = X => onFrame({k:'who', list:onCars(X).filter(p => p.u !== ME.uid).map(p => ({u:p.u, n:p.n, t:p.tm}))});
 function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room); } }
@@ -224,9 +226,9 @@ function onMicOff(X) {
   ON.db.tx(`rooms/${X.id}/talk/${ch}`, v => (!v || v.u === ME.uid ? null : undefined)).catch(() => {});
 }
 function onTalk(X, t) {
-  for (const ch of ['all', 'a', 'b']) { const o = X.talk[ch], n = t[ch], say = (v, on) => { if (v.u !== ME.uid) onFrame({k:'peer', m:{u:v.u, mic:ch === 'all' ? 'all' : 'team', tm:ch === 'all' ? '' : ch, on, at:v.at, f:v.f || 0, n:v.n || ''}}); };
+  for (const ch of ['all', 'a', 'b']) { const o = X.talk[ch], n = t[ch], say = (v, on) => { if (v.u !== ME.uid) onFrame({k:'peer', m:{u:v.u, mic:ch === 'all' ? 'all' : 'team', tm:ch === 'all' ? '' : ch, on, at:v.at, f:v.f || 0, n:v.n || (X.players[v.u] || {}).n || ''}}); };
     if (o && (!n || n.u !== o.u)) say(o, 0); if (n && (!o || n.u !== o.u || n.at !== o.at) && ON.db.now() - n.at < 11500) say(n, 1); }
-  X.talk = t;
+  X.talk = t; onTick(X);
 }
 
 /* ---------- الاتصال المباشر بين الأجهزة ---------- */
@@ -282,7 +284,7 @@ const onTile = (ic, t, d, fn, off) => `<button class="ontile" ${off ? 'disabled'
 function onCard(R, btn) {
   const n = onCars(R).length, full = n >= ON.MAX, T = R.meta.type !== 'solo', nm = L => L.map(p => `<span class="ogp${p.tm ? ' ' + p.tm : ''}${p.t ? ' t' : ''}">${esc(p.n)}</span>`).join('');
   return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? `⚔️ ${esc(R.meta.names.a)} × ${esc(R.meta.names.b)}` : '🎮 لعبة مفتوحة' + (R.meta.label && !ME.cuid ? ' · ' + esc(R.meta.label) : '')}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
-    <div class="oncnt">${n}<small> / ${ON.MAX}</small></div>${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${nm(onSide(R, s))}</div>`).join('') : `<div class="ogt">${nm(onCars(R))}</div>`}
+    <div class="oncnt">${n}<small> / ${ON.MAX}</small></div>${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${nm(onSide(R, s))}</div>`).join('') : `<div class="ogt">${nm(onCars(R))}</div>`}${onEyes(R)}
     ${full ? '<p class="note">🔒 اكتمل العدد. تستطيع الدخول حين يخرج أحد اللاعبين.</p>' : `<button class="btn big alt" onclick="onJoin(${A(R.id)})">${btn || '🚀 انضم للعبة'}</button>`}</div>`;
 }
 function onRender() {
@@ -377,7 +379,7 @@ function onTGames() {
   const C = myClasses(), opt = C.map(c => `<option>${esc(c)}</option>`).join(''), seen = new Set(), L = [];
   for (const c of C) for (const s of ['solo', 'teams', 'vs']) { const R = onGet(onKey(TD.view, c), s); if (R && !seen.has(R.id)) { seen.add(R.id); L.push([c, R]); } }
   return `<h3>الألعاب المفتوحة الآن</h3>` + (L.length ? L.map(([c, R]) => { const T = R.meta.type !== 'solo'; return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? '⚔️ ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b) : esc(c) + ' · ' + ON_KINDS[R.meta.type]}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
-      ${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${onSide(R, s).map(p => `<span class="ogp ${s}">${esc(p.n)}</span>`).join('')}</div>`).join('') : `<div class="ogt"><b>${onCars(R).length} / ${ON.MAX}</b>${onCars(R).map(p => `<span class="ogp">${esc(p.n)}</span>`).join('')}</div>`}
+      ${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${onSide(R, s).map(p => `<span class="ogp ${s}">${esc(p.n)}</span>`).join('')}</div>`).join('') : `<div class="ogt"><b>${onCars(R).length} / ${ON.MAX}</b>${onCars(R).map(p => `<span class="ogp">${esc(p.n)}</span>`).join('')}</div>`}${onEyes(R)}
       <div class="row" style="margin-top:8px"><button class="btn alt" onclick="onJoin(${A(R.id)})">🚗 شارك في اللعبة</button><button class="btn ghost" onclick="onJoin(${A(R.id)},true)">👁 شاهد واستمع</button><button class="btn red" onclick="onCancel(${A(R.id)},this)">✕ إلغاء اللعبة</button></div></div>`; }).join('') : '<p>لا توجد لعبة مفتوحة في شعبك.</p>') +
     `<div class="card"><h3 style="margin-top:0">➕ فتح لعبة جديدة</h3><div class="row"><select id="otCls" style="width:auto">${opt}</select><button class="btn" onclick="onTNew('solo')">👤 فردي</button><button class="btn" onclick="onTNew('teams')">👥 فريقان</button></div><label class="onck"><input type="checkbox" id="otPriv" ${ON.otP === false ? '' : 'checked'} onchange="ON.otP=this.checked"> السماح لطلاب الحسابات الخاصة بالمشاركة (للفردي فقط)</label></div>
     <div class="card"><h3 style="margin-top:0">⚔️ إنشاء تحدٍّ بين صفين</h3>${C.length < 2 ? '<p>تحتاج شعبتين على الأقل.</p>' : `<div class="row"><select id="otA" style="width:auto">${opt}</select><b>ضد</b><select id="otB" style="width:auto">${C.map((c, i) => `<option ${i === 1 ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><button class="btn alt" onclick="onTVs()">⚔️ إنشاء تحدي</button></div>`}</div>`;
