@@ -5,6 +5,7 @@
    بنية online/:  cfg/{معلم} الإعدادات · dir/{معلم} شعبه · open/{شعبة}/{solo|teams|vs} رقم اللعبة المفتوحة · pub/{لعبة} المتاحة للحسابات الخاصة
                   rooms/{لعبة}/ meta tids players seats picks st talk sig
                   on/{لاعب} رقم لعبته: لعدّ اللاعبين الآن في المنصة كلها · lim/max الحد الأعلى لهم (يغيّره المدير)
+                  log/{يوم}/{لعبة}/ g بيانات اللعبة · tids معلموها · s/{دخول} من دخل ومتى وخرج ونتيجته · pg فترات اللعب الفعلي — و loga: إجابات كل دخول (تُحمَّل عند طلبها) · logt/{معلم}/{يوم}/{لعبة} فهرس المعلم
                   st/z: الجولة والأسئلة العشرة ومناطقها والنتائج (نتائج الأونلاين وحدها، لا تدخل درجات المنصة) */
 const ON = {
   URL:'https://iste3dad-default-rtdb.europe-west1.firebasedatabase.app',
@@ -33,7 +34,8 @@ async function onRealDb() {
     on:(p, cb) => D.onValue(r(p), s => cb(s.val()), e => { console.warn('online', p, e); cb(null); }),
     /* تغيير ذرّي: fn تُعيد القيمة الجديدة، أو undefined للإلغاء. قد تُستدعى أولاً بقيمة null قبل وصول القيمة الحقيقية، فلا تُلغِ عند null ما تريد حذفه */
     tx:async (p, fn) => { const x = await D.runTransaction(r(p), fn, {applyLocally:false}); return {ok:x.committed, val:x.snapshot.val()}; },
-    disc:p => { const d = D.onDisconnect(r(p)); d.remove(); return () => d.cancel(); }
+    disc:p => { const d = D.onDisconnect(r(p)); d.remove(); return () => d.cancel(); },
+    discAt:p => { const d = D.onDisconnect(r(p)); d.set(D.serverTimestamp()).catch(() => {}); return () => d.cancel(); }
   };
 }
 /* التجربة (?demo=1): نوافذ هذا الجهاز تلعب معاً */
@@ -45,12 +47,12 @@ async function onDemoDb() {
   const fire = () => { const t = read(); L.forEach(x => { const v = at(t, x.p), j = JSON.stringify(v); if (j !== x.j) { x.j = j; x.cb(v); } }); };
   const lock = f => navigator.locks.request(K, f), say = () => { ch.postMessage(1); setTimeout(fire, 0); };
   ch.onmessage = fire; const D = new Set();
-  addEventListener('pagehide', () => { const t = read(); D.forEach(p => put(t, p, null)); LS.set(K, t); ch.postMessage(1); });
+  const DA = new Set(); addEventListener('pagehide', () => { const t = read(); D.forEach(p => put(t, p, null)); DA.forEach(p => put(t, p, Date.now())); LS.set(K, t); ch.postMessage(1); });
   const set = (p, v) => lock(() => { const t = read(); put(t, p, v == null ? null : JSON.parse(JSON.stringify(v))); LS.set(K, t); }).then(say);
   return {now:() => Date.now(), get stamp() { return Date.now(); }, get:async p => at(read(), p), set, del:p => set(p, null),
     on:(p, cb) => { const x = {p, cb, j:undefined}; L.add(x); setTimeout(() => { if (L.has(x) && x.j === undefined) { const v = at(read(), p); x.j = JSON.stringify(v); cb(v); } }, 0); return () => L.delete(x); },
     tx:(p, fn) => lock(() => { const t = read(), n = fn(at(t, p)); if (n === undefined) return {ok:false, val:at(t, p)}; put(t, p, n); LS.set(K, t); return {ok:true, val:n}; }).then(x => { say(); return x; }),
-    disc:p => { D.add(p); return () => D.delete(p); }};
+    disc:p => { D.add(p); return () => D.delete(p); }, discAt:p => { DA.add(p); return () => DA.delete(p); }};
 }
 const onSub = (p, cb) => { const off = ON.db.on(p, cb); ON.subs.push(off); return off; };
 function onUnsub() { ON.subs.forEach(f => f()); ON.subs = []; ON.live = {}; ON.open = {}; }
@@ -87,8 +89,9 @@ async function onCreate(type, keys, meta, hold) {
     if (!x.ok) { for (const t of taken) await ON.db.tx(`open/${t}/${type}`, v => (v == null || v === rid ? null : undefined)); return {rid:x.val, old:true, R:await onRead(x.val)}; }
     taken.push(k);
   }
-  const tids = {}; keys.forEach(k => { tids[k.split('|')[0]] = true; });
-  await ON.db.set('rooms/' + rid, {meta:Object.assign({type, k:keys, by:ME.uid, byN:onName(), at:ON.db.now(), hold:hold ? ON.db.now() + ON.HOLD : 0}, meta), tids:keys.length ? tids : {none:true}});
+  const tids = {}, day = onDay(ON.db.now()); keys.forEach(k => { tids[k.split('|')[0]] = true; });
+  await onLogGame(rid, day, type, tids, meta).catch(e => { console.warn('log', e); });
+  await ON.db.set('rooms/' + rid, {meta:Object.assign({day, type, k:keys, by:ME.uid, byN:onName(), at:ON.db.now(), hold:hold ? ON.db.now() + ON.HOLD : 0}, meta), tids:keys.length ? tids : {none:true}});
   if (meta.priv) await ON.db.set('pub/' + rid, {g:meta.gender || '', at:ON.db.now(), n:meta.label || ''});
   return {rid};
 }
@@ -104,6 +107,20 @@ function onNeed(R) {
   return {ok:n >= ON.MIN, txt:'بانتظار ' + (ON.MIN - n === 1 ? 'لاعب واحد' : ON.MIN - n === 2 ? 'لاعبَين' : (ON.MIN - n) + ' لاعبين')};
 }
 const onTeamName = (R, s) => (R.meta.type === 'vs' ? R.meta.names[s] : s === 'a' ? 'الفريق الأزرق' : 'الفريق الأحمر');
+
+/* ---------- السجل: ما يُكتب أثناء اللعب للإحصائيات ---------- */
+const onDay = t => new Date(t).toLocaleDateString('en-CA', {timeZone:'Asia/Qatar'}).replace(/-/g, '');
+async function onLogGame(rid, day, type, tids, meta) {
+  const T = Object.keys(tids), D = T.length ? await ON.db.get('dir/' + T[0]) || {} : {}, g = {type, at:ON.db.now(), by:ME.uid, byN:onName(), sch:D.school || '', cls:meta.names ? [meta.names.a, meta.names.b] : meta.cls ? [meta.cls] : [], grade:meta.grade || ''};
+  if (onIsT()) g.byT = 1; if (meta.priv && !T.length) g.pv = 1; if (meta.ls && meta.ls.length) g.ls = meta.ls;
+  await ON.db.set(`log/${day}/${rid}`, {g, tids:T.length ? tids : {none:true}}); for (const t of T) await ON.db.set(`logt/${t}/${day}/${rid}`, type);
+}
+async function onLogIn(X) {
+  if (!X.meta.day) return; X.sid = uidGen(); const p = `log/${X.meta.day}/${X.id}/s/${X.sid}`, tid = onIsT() ? TD.view : ME.cuid ? ME.teacherId : '', D = tid ? await ON.db.get('dir/' + tid).catch(() => null) || {} : {};
+  const r = {u:ME.cuid || ME.uid, by:ME.uid, n:String(onIsT() ? onName() : (ME.cname || ME.name || '')).trim().slice(0, 70), cls:ME.cuid ? ME.cls || '' : '', sch:D.school || (onIsT() ? (TD.vt || {}).school : (ME.acct || {}).school) || '', tid, in:ON.db.now()};
+  if (X.me.tm) r.tm = X.me.tm; if (onIsT()) r.t = 1; if (X.listen) r.w0 = 1; if (onPv()) r.pv = 1;
+  await ON.db.set(p, r); X.lg = p; X.lgD = ON.db.discAt(p + '/out'); if (ON.room !== X) { X.lgD(); await ON.db.set(p + '/out', ON.db.now()); }
+}
 
 /* ---------- من يدخل: شبكة تسمح بالاتصال المباشر، وعدد اللاعبين في المنصة كلها دون الحد ---------- */
 const ON_ICE = {iceServers:[{urls:['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}]};
@@ -154,7 +171,7 @@ async function onJoin(rid, listen) {
     const X = ON.room = {id:rid, meta:m, me, seat, players:{}, st:R.st, picks:{}, talk:{}, off:[], disc:[], mesh:{}, look:null, pick:'', ready:false, listen:!!listen};
     X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`));
     await ON.db.set(`rooms/${rid}/players/${ME.uid}`, me);
-    onRoomOpen(X);
+    onLogIn(X).catch(e => console.warn('log', e)); onRoomOpen(X);
   } catch (e) { console.error(e); toast('تعذّر الدخول: ' + errMsg(e)); } finally { ON.joining = false; }
 }
 function onRoomOpen(X) {
@@ -185,7 +202,7 @@ function onBalance(X) {
 function onTick(X) {
   if (!X.players[ME.uid]) return;
   const N = onNeed(X), play = !!(X.st && X.st.play);
-  if (!X.listen && N.ok !== play) ON.db.tx(`rooms/${X.id}/st`, v => (!!(v && v.play) === N.ok ? undefined : Object.assign({}, v || {}, {play:N.ok, at:ON.db.now(), rd:((v && v.rd) || 0) + (N.ok ? 1 : 0)})));
+  if (!X.listen && N.ok !== play) ON.db.tx(`rooms/${X.id}/st`, v => (!!(v && v.play) === N.ok ? undefined : Object.assign({}, v || {}, {play:N.ok, at:ON.db.now(), rd:((v && v.rd) || 0) + (N.ok ? 1 : 0)}))).then(r => { if (r.ok && r.val && X.meta.day) return ON.db.set(`log/${X.meta.day}/${X.id}/pg/r${r.val.rd}/${N.ok ? 'a' : 'b'}`, ON.db.now()); }).catch(e => console.warn('st', e));
   onFrame({k:'go', on:play, txt:N.txt}); onBar(X, N, play);
 }
 function onBar(X, N, play) {
@@ -204,6 +221,7 @@ async function onLeave(quiet, msg) {
   $('#ogFrame').src = 'about:blank'; if (msg) toast(msg, 4000);
   onIsT() ? showScreen('scrTeacher') : ON.back === 'scrHome' || ON.back === 'scrPriv' || !ON.back ? showScreen('scrOnline') : showScreen(ON.back);
   try {
+    if (X.lg) { X.lgD(); ON.db.set(X.lg + '/out', ON.db.now()).catch(e => console.warn('log', e)); }
     const p = `rooms/${X.id}/`;
     if (X.pick) await ON.db.del(p + 'picks/' + X.pick); if (X.seat >= 0) await ON.db.del(p + 'seats/s' + X.seat);
     await ON.db.del('on/' + ME.uid).catch(() => {}); await ON.db.del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
@@ -276,6 +294,7 @@ async function onAns(X, d) {
   const z = X.st && X.st.z, q = z && z.k === d.key && z.q[d.i]; if (!q || X.listen || ON.db.now() >= z.at + z.len) return;
   const p = `rooms/${X.id}/st/z/`, ok = d.o === q.a, w = {u:ME.uid, n:X.me.n, tm:X.me.tm || ''};
   const r = await ON.db.tx(p + (ok ? `q/${d.i}/d` : `q/${d.i}/x/o${d.o}`), v => (v == null ? w : undefined)); if (!r.ok) return;
+  if (X.lg) { const k = ok ? 'c' : 'w'; X[k + 'n'] = (X[k + 'n'] || 0) + 1; ON.db.set(X.lg + '/' + k, X[k + 'n']).catch(() => {}); ON.db.set(`loga/${X.meta.day}/${X.id}/${X.sid}/${uidGen()}`, {q:q.q, o:q.o[d.o][0], r:q.o[q.a][0], k:ok ? 1 : 0, at:ON.db.now()}).catch(e => console.warn('loga', e)); }
   await ON.db.tx(p + 'sc/' + ME.uid, v => ({n:X.me.n, tm:X.me.tm || '', c:((v && v.c) || 0) + (ok ? 1 : 0), w:((v && v.w) || 0) + (ok ? 0 : 1)}));
 }
 /* دروس اللعبة: كل ما أظهره المعلم للشعبة؛ وفي تحدي الصفوف المشترك بين الشعبتين. لا يُحسب إلا درس فيه أسئلة */
@@ -421,7 +440,7 @@ async function onNew(type, ls) {
     if (!(await onGate())) return;
     const g = ((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين';
     let x; if (!ME.cuid) { if (!ls || !ls.length) { ON.busy = false; return onPickLs(); } x = await onCreate('solo', [], {priv:true, gender:g, label:'حسابات خاصة', grade:ME.grade || '', ls}); }
-    else { ls = await onLs([[ME.teacherId, ME.cls]]); if (!ls.length) return toast('لا توجد دروس فيها أسئلة أظهرها معلمك الآن', 5000); const D = await ON.db.get('dir/' + ME.teacherId) || {}, pr = type === 'solo' && !!($('#onPriv') && $('#onPriv').checked); x = await onCreate(type, [onKey(ME.teacherId, ME.cls)], {priv:pr, gender:D.gender || '', label:(D.school ? D.school + ' · ' : '') + ME.cls, grade:gradeOf(ME.cls), ls}); }
+    else { ls = await onLs([[ME.teacherId, ME.cls]]); if (!ls.length) return toast('لا توجد دروس فيها أسئلة أظهرها معلمك الآن', 5000); const D = await ON.db.get('dir/' + ME.teacherId) || {}, pr = type === 'solo' && !!($('#onPriv') && $('#onPriv').checked); x = await onCreate(type, [onKey(ME.teacherId, ME.cls)], {priv:pr, gender:D.gender || '', label:(D.school ? D.school + ' · ' : '') + ME.cls, grade:gradeOf(ME.cls), cls:ME.cls, ls}); }
     await onJoin(x.rid);
   } catch (e) { console.error(e); toast('تعذّر فتح اللعبة: ' + errMsg(e)); } finally { ON.busy = false; }
 }
@@ -466,7 +485,7 @@ function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? 
 async function onTeacher() {
   const B = $('#onT'); B.innerHTML = '<p>⏳ جارٍ التحميل…</p>';
   try { await onDb(); } catch (e) { console.error(e); B.innerHTML = '<p>تعذّر الاتصال.</p>'; return; }
-  onUnsub(); ON.sel.clear(); if (ON.ptsT !== TD.view) { ON.pts = null; ON.ptsT = TD.view; } const R = () => { if (!$('#tv-online').hidden) onTRender(); };
+  onUnsub(); ON.sel.clear(); ON.lgB = ''; ON.LG = null; if (ON.ptsT !== TD.view) { ON.pts = null; ON.ptsT = TD.view; } const R = () => { if (!$('#tv-online').hidden) onTRender(); };
   onSub('cfg/' + TD.view, v => { ON.cfg[TD.view] = v; R(); }); for (const c of myClasses()) for (const s of ['solo', 'teams', 'vs']) onWatch(onKey(TD.view, c), s, R);
   if (isAdmin()) { onSub('on', v => { ON.now = Object.keys(v || {}).length; R(); }); onSub('lim/max', v => { ON.lim = +v > 0 ? +v : ON.CAP; R(); }); }
   onTRender(true);
@@ -478,9 +497,9 @@ async function onDirSync() {
   } catch (e) { console.warn('dir', e); }
 }
 function onTRender(force) {
-  const B = $('#onT'); if (!B) return; if (!force && B.contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName)) return;
+  const B = $('#onT'); if (!B) return; if (!force && (ON.tv === 'log' || ON.tv === 'stat')) return; if (!force && B.contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName)) return;
   const tab = (k, t) => `<button class="${ON.tv === k ? 'on' : ''}" onclick="ON.tv='${k}';onTRender(true)">${t}</button>`;
-  B.innerHTML = `<div class="subtabs">${tab('games', '🎮 الألعاب')}${tab('cfg', '⚙️ تخصيص خيارات الأونلاين')}</div>` + (ON.tv === 'games' ? onTGames() : onTCfg());
+  B.innerHTML = `<div class="subtabs">${tab('games', '🎮 الألعاب')}${tab('log', '📋 سجل اللعب')}${tab('cfg', '⚙️ تخصيص خيارات الأونلاين')}${isAdmin() ? tab('stat', '📊 إحصائيات أونلاين') : ''}</div>` + (ON.tv === 'games' ? onTGames() : ON.tv === 'cfg' ? onTCfg() : onLogView());
   if (ON.tv === 'cfg' && ON.tc === 'st' && !ON.pts) { ON.pts = {}; computeRows([]).then(L => { L.forEach(r => { ON.pts[r.uid] = r.total; }); onTRender(true); }).catch(e => console.error(e)); }
 }
 function onTGames() {
@@ -494,7 +513,7 @@ function onTGames() {
 }
 async function onTNew(type) {
   const c = $('#otCls').value, t = TD.vt || {}; if (!c) return;
-  try { const ls = await onLs([[TD.view, c]]); if (!ls.length) return onNoQ(); const x = await onCreate(type, [onKey(TD.view, c)], {ls, priv:type === 'solo' && $('#otPriv').checked, gender:t.gender || '', label:(t.school ? t.school + ' · ' : '') + c, grade:gradeOf(c)}, true); toast(x.old ? 'توجد لعبة مفتوحة من هذا النوع في ' + c : 'فُتحت اللعبة لطلاب ' + c + ' ✓'); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
+  try { const ls = await onLs([[TD.view, c]]); if (!ls.length) return onNoQ(); const x = await onCreate(type, [onKey(TD.view, c)], {ls, priv:type === 'solo' && $('#otPriv').checked, gender:t.gender || '', label:(t.school ? t.school + ' · ' : '') + c, grade:gradeOf(c), cls:c}, true); toast(x.old ? 'توجد لعبة مفتوحة من هذا النوع في ' + c : 'فُتحت اللعبة لطلاب ' + c + ' ✓'); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
 }
 async function onTVs() {
   const a = $('#otA').value, b = $('#otB').value; if (a === b) return toast('اختر صفين مختلفين');
@@ -529,3 +548,85 @@ async function onBulk(k, v) { const st = Object.assign({}, onCfg().st || {}); le
 function onFc(c) { ON.fc.has(c) ? ON.fc.delete(c) : ON.fc.add(c); ON.sel.clear(); onTRender(true); }
 function onPickSt(u) { ON.sel.has(u) ? ON.sel.delete(u) : ON.sel.add(u); document.activeElement.blur(); onTRender(true); }
 function onSelAll() { const L = ON.list || []; if (L.every(s => ON.sel.has(s.uid))) ON.sel.clear(); else L.forEach(s => ON.sel.add(s.uid)); onTRender(true); }
+
+/* ================= سجل اللعب (للمعلم) وإحصائيات أونلاين (للمدير) ================= */
+const ON_RNG = [['0', 'اليوم'], ['1', 'أمس'], ['7', 'آخر 7 أيام'], ['30', 'آخر 30 يوماً']];
+const onNum = (n, one, two, few, many) => (n === 1 ? one : n === 2 ? two : n + ' ' + (n % 100 >= 3 && n % 100 <= 10 ? few : many));
+const onDur = ms => { const m = Math.round(ms / 60000), h = Math.floor(m / 60), r = m % 60; if (ms <= 0) return '—'; if (m < 1) return 'أقل من دقيقة'; const M = onNum(r, 'دقيقة', 'دقيقتان', 'دقائق', 'دقيقة'); return h ? onNum(h, 'ساعة', 'ساعتان', 'ساعات', 'ساعة') + (r ? ' و' + M : '') : M; };
+const onKind = g => ON_KINDS[g.type] + (g.pv ? ' (حسابات خاصة)' : '');
+const onDays = r => { const n = +r, now = ON.db.now(), D = 86400000; return n === 0 ? [now] : n === 1 ? [now - D] : Array.from({length:n}, (_, i) => now - i * D); };
+const onClsTxt = g => (g.type === 'vs' ? (g.cls || []).join(' × ') : (g.cls || []).join('، '));
+/* تحميل الفترة: المدير كل المنصة، والمعلم ألعاب شعبه وحدها. ثم تُحسب المدد: مدة اللعب = ما كان فيه والجولة جارية */
+async function onLogLoad() {
+  const adm = ON.tv === 'stat', tid = TD.view, r = ON.rng || '0', id = [adm, tid, r].join(); ON.lgB = id; ON.LG = null; onTRender(true);
+  try {
+    const T = onDays(r), days = T.map(onDay), first = onDay(Math.min(...T) - 86400000), all = days.concat(first), G = [], on = await ON.db.get('on').catch(() => null) || {}; ON.now = Object.keys(on).length;
+    await Promise.all(all.map(async d => {
+      if (adm) { const o = await ON.db.get('log/' + d) || {}; for (const k in o) G.push(Object.assign({id:k, day:d}, o[k])); }
+      else { const ix = await ON.db.get(`logt/${tid}/${d}`) || {}; await Promise.all(Object.keys(ix).map(async k => { const o = await ON.db.get(`log/${d}/${k}`).catch(() => null); if (o) G.push(Object.assign({id:k, day:d}, o)); })); }
+    }));
+    /* حدود الفترة بتوقيت قطر: لعبة عبرت منتصف الليل يُحسب لكل يوم نصيبه */
+    const at0 = d => Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T00:00:00+03:00`), A0 = at0(days.slice().sort()[0]), B0 = at0(days.slice().sort().pop()) + 86400000, now = ON.db.now(), clip = (a, b) => Math.max(0, Math.min(b, B0) - Math.max(a, A0));
+    const L = [];
+    for (const x of G) { if (!x.g) continue; const g = Object.assign({id:x.id, day:x.day}, x.g), S = Object.entries(x.s || {}).map(([sid, v]) => Object.assign({sid}, v)).filter(v => v.in);
+      S.forEach(v => { v.live = !v.out && on[v.by] === x.id; v.end = v.out || (v.live ? now : v.in); }); g.end = S.length ? Math.max(...S.map(v => v.end)) : 0; g.live = S.some(v => v.live);
+      const P = Object.values(x.pg || {}).filter(q => q && q.a).map(q => [q.a, Math.min(q.b || g.end, g.end)]).filter(q => q[1] > q[0]); g.play = P.reduce((t, q) => t + q[1] - q[0], 0); g.playC = P.reduce((t, q) => t + clip(q[0], q[1]), 0);
+      S.forEach(v => { v.g = g; v.play = v.playC = 0; if (v.w0) { v.play = v.end - v.in; return; } for (const q of P) { const a = Math.max(q[0], v.in), b = Math.min(q[1], v.end); if (b > a) { v.play += b - a; v.playC += clip(a, b); } } });
+      g.S = S.sort((a, b) => a.in - b.in); g.PL = S.filter(v => !v.w0); g.cnt = new Set(g.PL.map(v => v.u)).size;
+      if (g.at >= A0 && g.at < B0 || S.some(v => v.end > A0 && v.in < B0)) L.push(g); }
+    /* مدرسة ناقصة: من بيانات المعلم */
+    if (adm) { const miss = [...new Set(L.flatMap(g => g.S.filter(v => !v.sch && v.tid).map(v => v.tid)))]; ON.schT = ON.schT || {}; await Promise.all(miss.map(async t => { if (ON.schT[t] === undefined) ON.schT[t] = ((await API.get('teachers', t).catch(() => null)) || {}).school || ''; })); L.forEach(g => { g.S.forEach(v => { if (!v.sch) v.sch = ON.schT[v.tid] || ''; }); }); }
+    L.forEach(g => { if (!g.sch) g.sch = [...new Set(g.PL.map(v => v.sch).filter(Boolean))].join('، '); });
+    if (ON.lgB !== id) return; ON.LG = {id, L:L.sort((a, b) => b.at - a.at), at:now};
+  } catch (e) { console.error(e); if (ON.lgB === id) ON.LG = {id, L:[], err:errMsg(e)}; }
+  onTRender(true);
+}
+function onLogView() {
+  const adm = ON.tv === 'stat', r = ON.rng = ON.rng || '0', id = [adm, TD.view, r].join(), D = ON.LG && ON.LG.id === id ? ON.LG : null; if (!D && ON.lgB !== id) setTimeout(onLogLoad, 0);
+  const chips = (L, cur, f) => `<div class="gchips">${L.map(([k, t]) => `<button class="gchip${k === cur ? ' on' : ''}" onclick="${f}('${k}')">${t}</button>`).join('')}</div>`;
+  const top = chips(ON_RNG, r, 'onRng') + `<div class="row" style="margin:6px 0"><button class="btn sm ghost" onclick="onLogLoad()">🔄 تحديث</button></div>`;
+  if (!D) return top + '<p>⏳ جارٍ التحميل…</p>'; if (D.err) return top + `<p>تعذّر التحميل: ${esc(D.err)}</p>`;
+  return top + (adm ? onStatView(D.L, chips) : onTLogView(D.L, chips));
+}
+function onRng(k) { ON.rng = k; ON.lgO = ''; onTRender(true); }
+function onLs2(k) { ON.ls2 = k; ON.fs = ''; onTRender(true); }
+const onRngTxt = () => (ON_RNG.find(x => x[0] === ON.rng) || ON_RNG[0])[1];
+const onTbl = (H, R, n) => (R.length ? `<div class="tbl-scroll"><table class="onst"><tr><th>#</th>${H.map(h => `<th>${h}</th>`).join('')}</tr>${R.slice(0, n || 300).map((r, i) => `<tr><td>${i + 1}</td>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>${R.length > (n || 300) ? `<p class="note">يظهر أحدث ${n || 300} من ${R.length}. اختر فترة أقصر لترى الباقي.</p>` : ''}` : '<p>لا يوجد لعب مسجَّل في هذه الفترة.</p>');
+const onEnd = (v, t) => (v.live ? '<span class="chip done">🟢 الآن</span>' : t ? fmtDate(t) : '—');
+const onSchT = x => esc(x || 'غير محددة');
+/* ---- المدير ---- */
+const onRowsP = S => onTbl(['الاسم', 'المدرسة', 'الشعبة', 'نوع اللعبة', 'دخل', 'خرج', 'مدة اللعب', '✅', '❌'], S.map(v => [`<b>${esc(v.n)}</b>${v.t ? ' <small>(معلم' + (v.w0 ? '، مشاهدة' : '') + ')</small>' : v.pv ? ' <small>(حساب خاص)</small>' : ''}`, onSchT(v.sch), esc(v.cls || '—'), esc(onKind(v.g)), fmtDate(v.in), onEnd(v, v.end), v.play ? onDur(v.play) : 'انتظار فقط', v.w0 ? '—' : v.c || 0, v.w0 ? '—' : v.w || 0]));
+const onRowsG = L => onTbl(['النوع', 'المدرسة', 'الشعبة', 'فتحها', 'فُتحت', 'انتهت', 'مدة اللعب', 'عدد من دخل'], L.map(g => [`<b>${esc(onKind(g))}</b>`, onSchT(g.sch), esc(onClsTxt(g) || '—'), esc(g.byN || ''), fmtDate(g.at), g.S.length ? onEnd(g, g.end) : 'لم يدخلها أحد', g.play ? onDur(g.play) : g.S.length ? 'لم تبدأ' : '—', g.cnt]));
+function onSchools(L) {
+  const M = {}; for (const g of L) for (const v of g.PL) { const k = onSchool(v.sch) || '-', m = M[k] = M[k] || {k, n:v.sch || '', U:new Set(), G:new Map(), S:[], play:0, last:0}; m.U.add(v.u); m.G.set(g.id, g); m.S.push(v); m.play += v.play; m.last = Math.max(m.last, v.in); }
+  return Object.values(M).sort((a, b) => b.U.size - a.U.size || b.play - a.play);
+}
+function onStatView(L, chips) {
+  const S = L.flatMap(g => g.S).sort((a, b) => b.in - a.in), P = S.filter(v => !v.w0), M = onSchools(L), hp = P.reduce((t, v) => t + v.playC, 0), hg = L.reduce((t, g) => t + g.playC, 0), box = (n, t) => `<div class="onbox"><b>${n}</b><small>${t}</small></div>`, v = ON.ls2 || 'p';
+  let h = `<div class="onboxes">${box(onDur(hg), 'مجموع مدد الألعاب · ' + onRngTxt())}${box(onDur(hp), 'مجموع لعب اللاعبين · ' + onRngTxt())}${box(new Set(P.map(x => x.u)).size, 'لاعباً دخلوا')}${box(L.length, 'لعبة فُتحت')}${box(M.length, 'مدرسة')}${box(ON.now || 0, 'يلعبون الآن')}</div><p class="note">مثال: لعبة مدتها ساعة وفيها 6 لاعبين تُحسب ساعة في مدد الألعاب، و6 ساعات في لعب اللاعبين. «مدة اللعب» لا تشمل الانتظار قبل اكتمال العدد.</p>` + chips([['p', '👤 من دخل'], ['g', '🎮 الألعاب'], ['s', '🏫 المدارس']], v, 'onLs2');
+  if (v === 'p') return h + onRowsP(S); if (v === 'g') return h + onRowsG(L);
+  if (ON.fs) { const m = M.find(x => x.k === ON.fs); if (m) return h + `<h3>🏫 ${onSchT(m.n)}</h3><button class="btn sm ghost" onclick="ON.fs='';onTRender(true)">↩ كل المدارس</button><h3>الألعاب</h3>${onRowsG([...m.G.values()].sort((a, b) => b.at - a.at))}<h3>من دخل</h3>${onRowsP(m.S.sort((a, b) => b.in - a.in))}`; }
+  const kinds = m => { const c = {}; m.G.forEach(g => { c[g.type] = (c[g.type] || 0) + 1; }); return Object.entries(c).map(([k, n]) => `${ON_KINDS[k]}: ${n}`).join('، '); }, sum = (m, k) => m.S.reduce((t, x) => t + (x[k] || 0), 0);
+  return h + onTbl(['المدرسة', 'عدد من دخل', 'الألعاب', 'أنواعها', 'مجموع لعب اللاعبين', 'آخر دخول', '✅', '❌', ''], M.map(m => [`<b>${onSchT(m.n)}</b>`, m.U.size, m.G.size, kinds(m), onDur(m.play), fmtDate(m.last), sum(m, 'c'), sum(m, 'w'), `<button class="btn sm" onclick="ON.fs=${A(m.k)};onTRender(true)">التفاصيل</button>`]));
+}
+/* ---- المعلم ---- */
+const onAnsBtn = v => ((v.c || 0) + (v.w || 0) ? `<button class="btn sm" onclick="onAnsOpen(${A(v.g.day)},${A(v.g.id)},${A(v.sid)})">📝 الإجابات</button>` : '—');
+function onTLogView(L, chips) {
+  const v = ON.lv || 'g', C = [...new Set(L.flatMap(g => g.PL.filter(x => x.tid === TD.view).map(x => x.cls)))].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ar', {numeric:true})), f = C.includes(ON.lc) ? ON.lc : '';
+  const bar = chips([['g', '🎮 الألعاب'], ['s', '👥 الطلاب']], v, 'onLv') + (C.length > 1 ? `<div class="gchips"><button class="gchip${f ? '' : ' on'}" onclick="ON.lc='';onTRender(true)">كل الشعب</button>${C.map(c => `<button class="gchip${c === f ? ' on' : ''}" onclick="ON.lc=${A(c)};onTRender(true)">${esc(c)}</button>`).join('')}</div>` : '');
+  if (v === 'g') { const G = L.filter(g => !f || (g.cls || []).includes(f)); if (!G.length) return bar + '<p>لا توجد ألعاب مسجَّلة في هذه الفترة.</p>';
+    return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', nm = {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + (x.c || 0), 0);
+      return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : ''}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ` · <span class="ogp a">${esc(nm.a)}: ${pts('a')}</span> <span class="ogp b">${esc(nm.b)}: ${pts('b')}</span>` : ''}</p>
+        ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
+  const M = {}; L.forEach(g => g.PL.forEach(x => { if (x.t || x.tid !== TD.view || (f && x.cls !== f)) return; const m = M[x.u] = M[x.u] || {u:x.u, n:x.n, cls:x.cls, S:[], G:new Set(), play:0, c:0, w:0, last:0}; m.S.push(x); m.G.add(g.id); m.play += x.play; m.c += x.c || 0; m.w += x.w || 0; m.last = Math.max(m.last, x.in); }));
+  const R = Object.values(M).sort((a, b) => b.c - a.c || b.play - a.play), one = ON.lu && M[ON.lu];
+  if (one) return bar + `<h3>${esc(one.n)} · ${esc(one.cls)}</h3><button class="btn sm ghost" onclick="ON.lu='';onTRender(true)">↩ كل الطلاب</button>` + onTbl(['نوع اللعبة', 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], one.S.sort((a, b) => b.in - a.in).map(x => [esc(onKind(x.g)), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)]));
+  return bar + onTbl(['الطالب', 'الشعبة', 'الألعاب', 'مجموع مدة اللعب', '✅', '❌', 'آخر دخول', ''], R.map(m => [`<b>${esc(m.n)}</b>`, esc(m.cls), m.G.size, onDur(m.play), m.c, m.w, fmtDate(m.last), `<button class="btn sm" onclick="ON.lu=${A(m.u)};onTRender(true)">التفاصيل</button>`]));
+}
+function onLv(k) { ON.lv = k; ON.lu = ''; ON.lgO = ''; onTRender(true); }
+async function onAnsOpen(day, rid, sid) {
+  const g = ((ON.LG || {}).L || []).find(x => x.id === rid), v = g && g.S.find(x => x.sid === sid); if (!v) return; openModal(`<h3 style="margin-top:0">📝 ${esc(v.n)}</h3><div id="onAns"><p>⏳ جارٍ التحميل…</p></div>`);
+  try { const L = Object.values(await ON.db.get(`loga/${day}/${rid}/${sid}`) || {}).sort((a, b) => a.at - b.at), B = $('#onAns'); if (!B) return;
+    B.innerHTML = `<p>${esc(onKind(g))} · ${fmtDate(v.in)} · صحيحة: <b>${L.filter(x => x.k).length}</b> · خاطئة: <b>${L.filter(x => !x.k).length}</b></p><div class="onls">` + L.map((x, i) => `<div class="onan ${x.k ? 'ok' : 'no'}"><b>${i + 1}. ${esc(x.q)}</b><span>${x.k ? '✅' : '❌'} ${esc(x.o)}</span>${x.k ? '' : `<small>الصحيح: ${esc(x.r)}</small>`}</div>`).join('') + '</div>';
+  } catch (e) { console.error(e); const B = $('#onAns'); if (B) B.innerHTML = '<p>تعذّر التحميل.</p>'; }
+}

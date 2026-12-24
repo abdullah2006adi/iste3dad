@@ -32,3 +32,5 @@
 .ogp.say{background:#16a34a!important;color:#fff}
 @media(max-width:700px),(max-height:540px){.ogbar{font-size:16px;padding:3px 10px}.ogbar .ogrow{gap:8px}.ogbar .ogp{font-size:15px;white-space:nowrap}#scrOGame:not(.playing) .ogt{flex-wrap:nowrap;overflow-x:auto;margin:3px 0;scrollbar-width:none}.ogt>b{white-space:nowrap}}
 .onls{max-height:46vh;overflow:auto;margin:8px 0;text-align:start}.onls .onck{margin:6px 0}
+.onboxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0}.onbox{border:1.5px solid var(--line);border-radius:16px;padding:10px;text-align:center;background:var(--surface)}.onbox b{display:block;font-size:26px;line-height:1.35}.onbox small{color:var(--muted);font-size:16px}
+.onan{border-inline-start:5px solid #16a34a;padding:4px 12px;margin:8px 0;display:flex;flex-direction:column}.onan.no{border-color:#dc2626}.onan small{color:var(--muted);font-size:17px}
