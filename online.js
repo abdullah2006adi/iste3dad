@@ -1,14 +1,15 @@
 /* منصة استعداد: قسم «أونلاين» — اللوبي، والتحديات، والمحادثة الصوتية، وإعدادات المعلم.
    · البيانات في القاعدة الفورية (Realtime Database) تحت online/ — لا تمسّ قاعدة المنصة (Firestore) ولا الدرجات
    · اللعبة صفحة مستقلة داخل إطار، تتبادل مع هذه الصفحة الرسائل فقط (postMessage) ولا تعرف حساب الطالب
-   · مواقع السيارات والصوت: مباشرة بين الأجهزة (WebRTC)؛ ومن تعذّر الاتصال المباشر به تصله المواقع عبر القاعدة
+   · مواقع السيارات والصوت: مباشرة بين الأجهزة (WebRTC) فقط، ولا تمر بالقاعدة أبداً (القاعدة تُحاسب على ما ينزل منها). شبكة تمنع الاتصال المباشر = لا تدخل اللعبة
    بنية online/:  cfg/{معلم} الإعدادات · dir/{معلم} شعبه · open/{شعبة}/{solo|teams|vs} رقم اللعبة المفتوحة · pub/{لعبة} المتاحة للحسابات الخاصة
-                  rooms/{لعبة}/ meta tids players seats picks st talk sig cars
+                  rooms/{لعبة}/ meta tids players seats picks st talk sig
+                  on/{لاعب} رقم لعبته: لعدّ اللاعبين الآن في المنصة كلها · lim/max الحد الأعلى لهم (يغيّره المدير)
                   st/z: الجولة والأسئلة العشرة ومناطقها والنتائج (نتائج الأونلاين وحدها، لا تدخل درجات المنصة) */
 const ON = {
   URL:'https://iste3dad-default-rtdb.europe-west1.firebasedatabase.app',
   GAME:'https://abdullah2006adi.github.io/tafheet/', MAP:'mmxtkpf1mvzb5',
-  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, HOLD:30 * 60000,
+  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, CAP:100, BLOCK:45000, HOLD:30 * 60000,
   db:null, subs:[], v:'home', cfg:{}, dir:null, open:{}, live:{}, room:null, tv:'games', sel:new Set(), selOn:false, fc:null, sort:'pts', pts:null
 };
 const ON_KINDS = {solo:'فردي', teams:'فريقان', vs:'تحدي الصفوف'};
@@ -104,11 +105,38 @@ function onNeed(R) {
 }
 const onTeamName = (R, s) => (R.meta.type === 'vs' ? R.meta.names[s] : s === 'a' ? 'الفريق الأزرق' : 'الفريق الأحمر');
 
+/* ---------- من يدخل: شبكة تسمح بالاتصال المباشر، وعدد اللاعبين في المنصة كلها دون الحد ---------- */
+const ON_ICE = {iceServers:[{urls:['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}]};
+const ON_NETMSG = 'شبكتك لا تسمح باللعب الجماعي. اتصل بشبكة البيت (الواي فاي)، وأوقف برنامج تغيير الموقع (VPN) إن كان يعمل، ثم حاول مرة أخرى.';
+/* فحص الشبكة: يسأل خادمين خارجيين «ما عنواني؟». لا جواب = الشبكة تمنع الاتصال المباشر؛ وعنوانان مختلفان من المنفذ نفسه = شبكة تغيّر المنفذ لكل جهة فلا يصل إليها الزملاء */
+function onNetProbe() {
+  return new Promise(ok => {
+    if (!window.RTCPeerConnection) return ok({bad:'none'}); let pc, t; const F = {}; let v6 = false;
+    const end = () => { clearTimeout(t); try { pc.close(); } catch (e) {} const L = Object.values(F), multi = L.length && L.every(s => s.size > 1); ok({bad:!L.length && !v6 ? 'blocked' : multi && !v6 ? 'sym' : ''}); };
+    try {
+      pc = new RTCPeerConnection(ON_ICE); pc.createDataChannel('t'); t = setTimeout(end, 6000);
+      pc.onicecandidate = e => { const c = e.candidate; if (!c || !c.candidate) { if (!c) end(); return; } const P = c.candidate.split(' '), typ = P[P.indexOf('typ') + 1], ip = P[4]; if (typ !== 'srflx') return; if (ip.includes(':')) { v6 = true; return; } (F[P[0]] = F[P[0]] || new Set()).add(ip + ':' + P[5]); };
+      pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => ok({bad:''}));
+    } catch (e) { ok({bad:'none'}); }
+  });
+}
+const onSay = (t, m) => openModal(`<h3 style="margin-top:0">${t}</h3><p>${m}</p><div class="row"><button class="btn alt" onclick="closeModal()">حسناً</button></div>`);
+async function onGate() {
+  if (!(ON.netAt && Date.now() - ON.netAt < 5 * 60000)) {
+    toast('⏳ جارٍ فحص شبكتك…', 6000); const r = await (ON.probe || (DEMO ? async () => ({bad:''}) : onNetProbe))();
+    if (r.bad) { console.warn('net', r.bad); onSay('📡 لا تستطيع اللعب من هذه الشبكة', ON_NETMSG); return false; } ON.netAt = Date.now();
+  }
+  await onDb(); if (onIsT()) return true;   /* المعلم يدخل دائماً ليتابع طلابه */
+  const [O, m] = await Promise.all([ON.db.get('on'), ON.db.get('lim/max')]); O && delete O[ME.uid];
+  if (Object.keys(O || {}).length >= (+m > 0 ? +m : ON.CAP)) { onSay('🕐 الأونلاين مكتمل الآن', 'بلغ عدد اللاعبين في المنصة حدّه الأعلى. حاول مرة أخرى بعد قليل.'); return false; }
+  return true;
+}
+
 /* ---------- الدخول إلى لعبة ---------- */
 async function onJoin(rid, listen) {
   if (ON.room || ON.joining) return; ON.joining = true;
   try {
-    await onDb(); const R = await onRead(rid);
+    if (!(await onGate())) return; const R = await onRead(rid);
     if (!onAlive(R)) { toast('انتهت هذه اللعبة'); return onRender(); }
     const m = R.meta; if (!onMay(m.type)) return toast('عطّل معلمك هذا النوع لك');
     let tm = '';
@@ -124,7 +152,7 @@ async function onJoin(rid, listen) {
       if (seat < 0) return toast(m.type === 'vs' ? 'اكتمل عدد صفك: 15 طالباً' : 'اكتمل العدد: 30 لاعباً. ادخل حين يخرج أحدهم'); }
     const me = {n:onName(), cls:ME.cls || '', cu:ME.cuid || '', tm, at:ON.db.now()}; if (listen) me.w = 1; if (onIsT()) me.t = 1; if (onPv()) me.pv = 1;
     const X = ON.room = {id:rid, meta:m, me, seat, players:{}, st:R.st, picks:{}, talk:{}, off:[], disc:[], mesh:{}, look:null, pick:'', ready:false, listen:!!listen};
-    X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`));
+    X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`));
     await ON.db.set(`rooms/${rid}/players/${ME.uid}`, me);
     onRoomOpen(X);
   } catch (e) { console.error(e); toast('تعذّر الدخول: ' + errMsg(e)); } finally { ON.joining = false; }
@@ -137,11 +165,10 @@ function onRoomOpen(X) {
   L('meta', v => { if (v) seen = true; else if (seen) onLeave(true, 'أُلغيت اللعبة'); });
   L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } } else if (X.in) return onLeave(true, 'خرجتَ من اللعبة'); onBalance(X); onTick(X); onMesh(X); if (X.listen) onWho(X); });
   L('st', v => { X.st = v; onTick(X); onQuiz(X); });
-  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) onQuiz(X); else clearInterval(X.qi); }, 700);
+  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) { onQuiz(X); onCheck(X); } else clearInterval(X.qi); }, 700);
   L('picks', v => { X.picks = v || {}; onTaken(X); });
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
-  L('cars', v => { for (const u in v || {}) if (u !== ME.uid) onFrame({k:'peer', m:onParse(v[u])}); });
   if (ME.role === 'student' && ME.cuid) X.off.push(ON.db.on('cfg/' + ME.teacherId, v => { if (ON.room !== X) return; ON.cfg[ME.teacherId] = v; if (!onMay(X.meta.type)) return onLeave(false, 'أوقف معلمك اللعب لك'); onFrame({k:'perm', mic:onMay('mic')}); if (!onMay('mic')) onMicOff(X); }));
   onTick(X);
 }
@@ -179,7 +206,7 @@ async function onLeave(quiet, msg) {
   try {
     const p = `rooms/${X.id}/`;
     if (X.pick) await ON.db.del(p + 'picks/' + X.pick); if (X.seat >= 0) await ON.db.del(p + 'seats/s' + X.seat);
-    await ON.db.del(p + 'cars/' + ME.uid).catch(() => {}); await ON.db.del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
+    await ON.db.del('on/' + ME.uid).catch(() => {}); await ON.db.del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
     /* خرج الجميع: تنتهي اللعبة */
     const R = await onRead(X.id); if (R.meta && !onPl(R).length && !X.listen) await onDrop(X.id, R.meta);
   } catch (e) { console.warn(e); }
@@ -195,9 +222,9 @@ addEventListener('message', async e => {
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
   else if (d.k === 'me' && d.m) {
     if (d.m.pick) onPick(X, d.m);
-    if (d.m.s) { const j = JSON.stringify(d.m); let miss = false; for (const p of onPl(X)) { if (p.u === ME.uid) continue; const c = X.mesh[p.u]; if (c && c.dc && c.dc.readyState === 'open') { try { c.dc.send(j); } catch (er) {} } else miss = true; }
-      /* من لم يتصل مباشرةً: عبر القاعدة 4 مرات في الثانية */
-      if (miss && Date.now() - (X.tx || 0) > 240) { X.tx = Date.now(); ON.db.set(`rooms/${X.id}/cars/${ME.uid}`, j); } }
+    if (d.m.s) { const j = JSON.stringify(d.m), P = onPl(X).filter(p => p.u !== ME.uid), to = [], ok = []; for (const p of P) { const c = X.mesh[p.u]; if (onOpen(c)) { ok.push(p.u); try { c.dc.send(j); } catch (er) {} } else to.push(p.u); }
+      /* زميل لم نتصل به: يوصله زميل ثالث متصل بنا نحن الاثنين. من اعتذر (nofw) نجرّب غيره */
+      if (to.length && ok.length && to.length <= ok.length && (X.fn = (X.fn || 0) + 1) % 2) for (const u of to) { const no = (X.nofw = X.nofw || {})[u] || {}, h = ok.find(k => !(no[k] > Date.now())); if (h) try { X.mesh[h].dc.send(JSON.stringify({fw:u, m:d.m})); } catch (er) {} } }
   }
 });
 /* حجز السيارة ولونها ذرّياً: لا يتشابه اثنان ولو اختارا في اللحظة نفسها */
@@ -285,7 +312,15 @@ function onTalk(X, t) {
 }
 
 /* ---------- الاتصال المباشر بين الأجهزة ---------- */
-const ON_ICE = {iceServers:[{urls:['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}]};
+const onOpen = c => !!(c && c.dc && c.dc.readyState === 'open');
+/* مراقبة الاتصال: من لا يصل إلى أكثر من نصف زملائه (وهم اثنان فأكثر) بعد 45 ثانية فالعلة من شبكته هو، فيخرج. ومن تعذّر عليه زميل أو اثنان يوصل بينهما زميل ثالث */
+function onCheck(X) {
+  if (!X.in) return; const now = Date.now(), P = onPl(X).filter(p => p.u !== ME.uid); let bad = 0, n = 0; X.lost = X.lost || {};
+  for (const u in X.lost) if (!P.some(p => p.u === u)) delete X.lost[u];
+  for (const p of P) { if (onOpen(X.mesh[p.u])) { delete X.lost[p.u]; n++; continue; } const t = X.lost[p.u] = X.lost[p.u] || now; if (now - t >= ON.BLOCK) { bad++; n++; } }
+  if (document.hidden || !navigator.onLine) { X.lost = {}; return; }
+  if (n >= 2 && bad > n / 2) { ON.netAt = 0; onLeave(true); onSay('📡 تعذّر الاتصال بزملائك', ON_NETMSG); }
+}
 function onMesh(X) {
   const P = onPl(X).filter(p => p.u !== ME.uid);
   for (const u in X.mesh) if (!P.some(p => p.u === u)) { const c = X.mesh[u]; try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); delete X.mesh[u]; onFrame({k:'peer', m:{u, gone:1}}); }
@@ -295,7 +330,10 @@ function onMesh(X) {
 function onPc(X, u, id) {
   const pc = new RTCPeerConnection(ON_ICE), old = X.mesh[u], c = X.mesh[u] = {pc, id, n:(old && old.n) || 0}; if (old) { try { old.pc.close(); } catch (e) {} if (old.au) old.au.remove(); }
   if (!onPv()) pc.ontrack = e => { const a = c.au || (c.au = document.createElement('audio')); a.autoplay = true; a.playsInline = true; a.srcObject = e.streams[0] || new MediaStream([e.track]); document.body.appendChild(a); a.play().catch(() => {}); };
-  c.wire = dc => { c.dc = dc; dc.onmessage = ev => { if (ON.room === X) onFrame({k:'peer', m:onParse(ev.data)}); }; };
+  c.wire = dc => { c.dc = dc; dc.onmessage = ev => { if (ON.room !== X) return; const m = onParse(ev.data); if (!m) return;
+    if (m.fw) { const t = X.mesh[m.fw]; try { if (onOpen(t)) t.dc.send(JSON.stringify(m.m)); else dc.send(JSON.stringify({nofw:m.fw})); } catch (e) {} return; }
+    if (m.nofw) { X.nofw = X.nofw || {}; (X.nofw[m.nofw] = X.nofw[m.nofw] || {})[u] = Date.now() + 10000; return; }
+    onFrame({k:'peer', m}); }; };
   pc.onconnectionstatechange = () => { if (ON.room === X && X.mesh[u] === c && pc.connectionState === 'failed' && ME.uid < u && c.n < 3) onCall(X, u, c.n + 1); };
   return c;
 }
@@ -321,7 +359,7 @@ async function onSig(X, S) {
 /* ================= صفحات الطالب ================= */
 /* متابعة لعبة مفتوحة: عددها وأسماء من فيها */
 function onWatch(k, slot, cb) { onSub(`open/${k}/${slot}`, rid => { const id = k + '/' + slot; ON.open[id] = rid; if (rid) onWatchRoom(rid, cb); cb(); }); }
-function onWatchRoom(rid, cb) { if (ON.live[rid]) return; const R = ON.live[rid] = {id:rid}; for (const p of ['meta', 'players', 'st']) onSub(`rooms/${rid}/${p}`, v => { R[p] = v; cb(); }); }
+function onWatchRoom(rid, cb) { if (ON.live[rid]) return; const R = ON.live[rid] = {id:rid}; for (const p of ['meta', 'players', 'st/play']) onSub(`rooms/${rid}/${p}`, v => { if (p === 'st/play') R.st = {play:v}; else R[p] = v; cb(); }); }
 const onGet = (k, slot) => { const R = ON.live[ON.open[k + '/' + slot]]; return onAlive(R) ? R : null; };
 async function openOnline(v) {
   ON.back = curScreen(); if (ON.back === 'scrOnline') ON.back = ON.back0; ON.back0 = ON.back; ON.v = v || 'home'; showScreen('scrOnline'); $('#onBody').innerHTML = '<p>⏳ جارٍ التحميل…</p>';
@@ -380,6 +418,7 @@ function onPickLsGo() { const ls = [...ON.ls]; closeModal(); onNew('solo', ls); 
 async function onNew(type, ls) {
   if (ON.busy) return; ON.busy = true;
   try {
+    if (!(await onGate())) return;
     const g = ((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين';
     let x; if (!ME.cuid) { if (!ls || !ls.length) { ON.busy = false; return onPickLs(); } x = await onCreate('solo', [], {priv:true, gender:g, label:'حسابات خاصة', grade:ME.grade || '', ls}); }
     else { ls = await onLs([[ME.teacherId, ME.cls]]); if (!ls.length) return toast('لا توجد دروس فيها أسئلة أظهرها معلمك الآن', 5000); const D = await ON.db.get('dir/' + ME.teacherId) || {}, pr = type === 'solo' && !!($('#onPriv') && $('#onPriv').checked); x = await onCreate(type, [onKey(ME.teacherId, ME.cls)], {priv:pr, gender:D.gender || '', label:(D.school ? D.school + ' · ' : '') + ME.cls, grade:gradeOf(ME.cls), ls}); }
@@ -402,7 +441,7 @@ async function onPickList() {
 }
 async function onChallenge(k, c) {
   if (ON.busy) return; ON.busy = true;
-  try { const ls = await onLs([[ME.teacherId, ME.cls], [k.split('|')[0], c]]); if (!ls.length) return onNoQ(true); const x = await onCreate('vs', [onKey(ME.teacherId, ME.cls), k], {names:{a:ME.cls, b:c}, grade:gradeOf(ME.cls), ls});
+  try { if (!(await onGate())) return; const ls = await onLs([[ME.teacherId, ME.cls], [k.split('|')[0], c]]); if (!ls.length) return onNoQ(true); const x = await onCreate('vs', [onKey(ME.teacherId, ME.cls), k], {names:{a:ME.cls, b:c}, grade:gradeOf(ME.cls), ls});
     if (x.old && !(x.R.meta.k || []).includes(onKey(ME.teacherId, ME.cls))) { toast('دخل ' + c + ' في مباراة أخرى قبلك'); return onPickList(); }
     ON.v = 'vs'; await onJoin(x.rid);
   } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); } finally { ON.busy = false; }
@@ -418,7 +457,7 @@ async function onHome() {
       `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>تسابق مع زملائك بالسيارات في أسئلة دروسك</small></button>`;
   };
   ON.hs.push(ON.db.on('cfg/' + ME.teacherId, v => { cfg = v; draw(); }));
-  ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/vs`, rid => { rs.forEach(f => f()); rs = []; R = rid ? {id:rid} : null; draw(); if (rid) { const X = R; for (const p of ['meta', 'players', 'st']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { X[p] = v; draw(); }); rs.push(f); ON.hs.push(f); } } }));
+  ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/vs`, rid => { rs.forEach(f => f()); rs = []; R = rid ? {id:rid} : null; draw(); if (rid) { const X = R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); rs.push(f); ON.hs.push(f); } } }));
 }
 async function onHitGo(rid) { await openOnline('vs'); onJoin(rid); }
 function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? '' : `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>العب بالسيارات مع طلاب آخرين</small></button>`; }
@@ -427,8 +466,9 @@ function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? 
 async function onTeacher() {
   const B = $('#onT'); B.innerHTML = '<p>⏳ جارٍ التحميل…</p>';
   try { await onDb(); } catch (e) { console.error(e); B.innerHTML = '<p>تعذّر الاتصال.</p>'; return; }
-  onUnsub(); ON.sel.clear(); ON.pts = null; const R = () => { if (!$('#tv-online').hidden) onTRender(); };
+  onUnsub(); ON.sel.clear(); if (ON.ptsT !== TD.view) { ON.pts = null; ON.ptsT = TD.view; } const R = () => { if (!$('#tv-online').hidden) onTRender(); };
   onSub('cfg/' + TD.view, v => { ON.cfg[TD.view] = v; R(); }); for (const c of myClasses()) for (const s of ['solo', 'teams', 'vs']) onWatch(onKey(TD.view, c), s, R);
+  if (isAdmin()) { onSub('on', v => { ON.now = Object.keys(v || {}).length; R(); }); onSub('lim/max', v => { ON.lim = +v > 0 ? +v : ON.CAP; R(); }); }
   onTRender(true);
 }
 /* دليل الشعب: ليعرف الطلاب شعب مدرستهم في «تتحدى من؟» */
@@ -467,7 +507,7 @@ const onSw = (on, dis, fn, ic, t) => `<button class="onsw${on ? ' on' : ''}" ${d
 function onTCfg() {
   const g = onCfg().g || {}, st = onCfg().st || {}, sub = (k, t) => `<button class="gchip${(ON.tc || 'all') === k ? ' on' : ''}" onclick="ON.tc='${k}';onTRender(true)">${t}</button>`;
   let h = `<div class="gchips">${sub('all', '🏫 جميع شعبي')}${sub('st', '👥 تخصيصات الطلاب')}</div>`;
-  if (ON.tc !== 'st') return h + `<div class="card"><p style="margin-top:0">الأخضر يعمل، والرمادي متوقف. يسري على جميع شعبك فوراً، حتى أثناء اللعب.</p><div class="onsws big">${ON_OPTS.map(([k, ic, t]) => onSw(g[k] !== false && g.on !== false, k !== 'on' && g.on === false, `onSetG('${k}')`, ic, t)).join('')}</div></div>`;
+  if (ON.tc !== 'st') return h + `<div class="card"><p style="margin-top:0">الأخضر يعمل، والرمادي متوقف. يسري على جميع شعبك فوراً، حتى أثناء اللعب.</p><div class="onsws big">${ON_OPTS.map(([k, ic, t]) => onSw(g[k] !== false && g.on !== false, k !== 'on' && g.on === false, `onSetG('${k}')`, ic, t)).join('')}</div></div>` + (isAdmin() ? `<div class="card"><h3 style="margin-top:0">🌐 الحد الأعلى للاعبين في المنصة كلها</h3><p>يلعب الآن: <b>${ON.now || 0}</b> من <b>${ON.lim || ON.CAP}</b>. من يأتي بعد الحد تظهر له رسالة ليحاول لاحقاً. هذا الخيار يظهر لك وحدك.</p><div class="row"><input id="onLim" type="number" min="6" max="2000" value="${ON.lim || ON.CAP}" style="width:110px"><button class="btn sm" onclick="onSetLim()">حفظ</button></div></div>` : '');
   const C = myClasses(); if (!ON.fc) ON.fc = new Set(C.slice(0, 1));
   const L = TD.students.filter(s => !s.archived && !s.moved && !s.removed && s.active !== false && ON.fc.has(s.cls)), P = ON.pts || {}; ON.list = L;
   L.sort((a, b) => (ON.sort === 'pts' ? (P[b.uid] || 0) - (P[a.uid] || 0) : 0) || (a.name || '').localeCompare(b.name || '', 'ar'));
@@ -482,6 +522,7 @@ function onTCfg() {
 /* تعطيل «وضع أونلاين» يغلق بقية الخيارات معه، وتفعيله يعيدها مفتوحة. لا يُحفظ إلا المعطَّل */
 function onFlip(o, k, v) { o = Object.assign({}, o); if (k === 'on') { if (v) return null; return {on:false, solo:false, teams:false, vs:false, mic:false}; } if (v) delete o[k]; else o[k] = false; return Object.keys(o).length ? o : null; }
 async function onSave(p, v) { try { await ON.db.set(`cfg/${TD.view}/${p}`, v); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
+async function onSetLim() { const v = Math.round(+$('#onLim').value); if (!(v >= 6 && v <= 2000)) return toast('اكتب رقماً من 6 إلى 2000'); document.activeElement.blur(); try { await ON.db.set('lim/max', v); toast('حُفظ الحد: ' + v + ' ✓'); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
 function onSetG(k) { const g = onCfg().g || {}; onSave('g', onFlip(g, k, g[k] === false)); }
 function onSetS(u, k) { const o = (onCfg().st || {})[u] || {}; onSave('st/' + u, onFlip(o, k, o[k] === false)); }
 async function onBulk(k, v) { const st = Object.assign({}, onCfg().st || {}); let skip = 0; for (const u of ON.sel) { const o = st[u] || {}; if (k !== 'on' && o.on === false) { skip++; continue; } const n = onFlip(o, k, v); if (n) st[u] = n; else delete st[u]; } await onSave('st', st); toast(skip ? `طُبّق، ما عدا ${skip} وضعُ الأونلاين معطّل عندهم` : 'طُبّق على المحدَّدين ✓'); }
