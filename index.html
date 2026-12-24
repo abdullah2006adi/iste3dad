@@ -1427,6 +1427,7 @@ html #stTable input.phone:placeholder-shown::placeholder{color:#8a6d00}
 /* زر تحديث الصفحة: يظهر فقط عند فتح المنصة من أيقونة التطبيق */
 html:not(.appmode) .reloadbtn{display:none!important}
 </style>
+<link rel="stylesheet" href="online.css?v=1">
 </head>
 <body>
 <div id="splash" role="status"><div class="sp-txt">اسْتَمْتِعِ الْآن<br>وَكُنْ مُتَمَيِّزاً فِي الْحِصَّة</div><div class="sp-bar"><i></i></div></div>
@@ -1567,6 +1568,7 @@ html:not(.appmode) .reloadbtn{display:none!important}
   <div class="wrap">
     <h2 id="homeHello"></h2>
     <div class="row" style="margin:-4px 0 10px"><button class="btn sm alt" onclick="msgMyTeacher()">✉️ راسل معلّمك</button></div>
+    <div id="onHome"></div>
     <div id="homeTop"></div>
     <h3>📚 دروسي</h3>
     <div id="homeLessons"></div>
@@ -1580,9 +1582,20 @@ html:not(.appmode) .reloadbtn{display:none!important}
     <h2 id="pvHello"></h2>
     <div class="warnbar" id="pvWarn" hidden></div>
     <div class="acts" id="pvActs"></div>
+    <div id="onPriv0"></div>
     <div class="subtabs" id="pvTabs"></div>
     <div id="pvBody"></div>
   </div>
+</section>
+
+<section id="scrOnline" hidden>
+  <div class="topbar"><div class="wrap"><h1 id="onTitle">🎮 أونلاين</h1><div class="row"><button class="hbtn" onclick="navBack(onlineBack)">↩ رجوع</button></div></div></div>
+  <div class="wrap"><div id="onBody"></div></div>
+</section>
+
+<section id="scrOGame" hidden>
+  <div class="ogbar"><div class="ogrow"><button class="btn sm red" onclick="onLeave()">🚪 خروج</button><b id="ogTitle"></b><span id="ogState"></span><span id="ogCount"></span><button class="btn sm ghost" id="ogMore" onclick="onMore()"></button></div><div id="ogList"></div></div>
+  <iframe id="ogFrame" title="اللعبة" allow="autoplay; fullscreen; screen-wake-lock; gamepad"></iframe>
 </section>
 
 <section id="scrPlayer" hidden>
@@ -1607,6 +1620,7 @@ html:not(.appmode) .reloadbtn{display:none!important}
       <button data-t="private" onclick="tTab('private')">🔐 النتائج الخاصة<span class="dot" id="pvDot" hidden></span></button>
       <button data-t="lessons" onclick="tTab('lessons')">📚 الدروس</button>
       <button data-t="students" onclick="tTab('students')">👥 الطلاب والصفوف</button>
+      <button data-t="online" onclick="tTab('online')">🎮 أونلاين</button>
       <button data-t="setup" onclick="tTab('setup')">⚙️ الإعداد</button>
       <button class="hbgold" onclick="openBoardCfg()" title="إعدادات قائمة التميّز التي يراها طلابك">🏆 قائمة التميّز</button>
     </div>
@@ -1762,6 +1776,9 @@ html:not(.appmode) .reloadbtn{display:none!important}
       </div>
     </div>
 
+    <!-- أونلاين -->
+    <div class="tview" id="tv-online" hidden><div class="card"><div id="onT"></div></div></div>
+
     <!-- الإعداد -->
     <div class="tview" id="tv-setup" hidden>
       <div class="card"><h3 style="margin-top:0">🏫 مدرستي</h3><div id="mySchool"></div></div>
@@ -1910,7 +1927,7 @@ const byLessonOrder = (a, b) => (a.term || 1) - (b.term || 1) || (a.unit || 1) -
    كل انتقال إلى الأمام (شاشة، تبويب، نافذة) يُسجَّل في سجل المتصفح، فيعمل زر الرجوع مثل أزرار «رجوع» في الصفحة. */
 const NAV = {sup:0, skip:0, tabs:[]};
 const ENTRY = ['scrLoading', 'scrLogin', 'scrSignup', 'scrPSignup', 'scrVerify'];   /* الوصول منها إلى الحساب لا يُسجَّل */
-const curScreen = () => ['scrSetup', 'scrRole', 'scrStuChoice', 'scrLogin', 'scrSignup', 'scrPSignup', 'scrVerify', 'scrHub', 'scrHome', 'scrPriv', 'scrPlayer', 'scrTeacher'].find(s => { const e = $('#' + s); return e && !e.hidden; }) || '';
+const curScreen = () => ['scrSetup', 'scrRole', 'scrStuChoice', 'scrLogin', 'scrSignup', 'scrPSignup', 'scrVerify', 'scrHub', 'scrHome', 'scrPriv', 'scrOnline', 'scrOGame', 'scrPlayer', 'scrTeacher'].find(s => { const e = $('#' + s); return e && !e.hidden; }) || '';
 function navPush(k) { if (NAV.sup) return; try { history.pushState({ist:k, n:((history.state && history.state.n) || 0) + 1}, ''); } catch (e) {} }
 /* رجوع من زر في الصفحة: ينفّذ الرجوع ويحذف خطوة من سجل المتصفح حتى يبقيا متطابقين */
 async function navBack(fn) {
@@ -1921,6 +1938,8 @@ function backAction() {
   if ($('#modalRoot .modal')) { closeModal(true); return true; }
   const c = curScreen();
   if (c === 'scrPlayer') { leaveLesson(true); return true; }
+  if (c === 'scrOGame') { onLeave(); return true; }
+  if (c === 'scrOnline') { onlineBack(); return true; }
   if ((c === 'scrHome' || c === 'scrPriv') && ME && ME.cuid) { showHub(); return true; }
   if (c === 'scrTeacher' && NAV.tabs.length) { tTab(NAV.tabs.pop()); return true; }
   if (c === 'scrLogin') { loginBack(); return true; }
@@ -1940,7 +1959,7 @@ window.addEventListener('popstate', () => {
 function showScreen(id) {
   const prev = curScreen();
   if (id !== prev && prev && !ENTRY.includes(prev) && id !== 'scrRole') navPush(id);
-  ['scrLoading', 'scrSetup', 'scrRole', 'scrStuChoice', 'scrLogin', 'scrSignup', 'scrPSignup', 'scrVerify', 'scrHub', 'scrHome', 'scrPriv', 'scrPlayer', 'scrTeacher', 'scrGame'].forEach(s => { const e = $('#' + s); if (e) e.hidden = s !== id; });
+  ['scrLoading', 'scrSetup', 'scrRole', 'scrStuChoice', 'scrLogin', 'scrSignup', 'scrPSignup', 'scrVerify', 'scrHub', 'scrHome', 'scrPriv', 'scrPlayer', 'scrTeacher', 'scrGame', 'scrOnline', 'scrOGame'].forEach(s => { const e = $('#' + s); if (e) e.hidden = s !== id; });
   window.scrollTo(0, 0);
 }
 
@@ -2361,7 +2380,7 @@ async function openHome() {
   showScreen('scrHome'); HOMEINFO = []; if ($('#homeTop')) $('#homeTop').innerHTML = ''; if ($('#homeScore')) $('#homeScore').hidden = true;
   $('#homeWho').textContent = '👤 ' + (ME.cname || ME.name) + ' · ' + ME.cls;
   $('#homeHello').textContent = 'مرحبًا يا ' + (ME.cname || ME.name || '').split(' ')[0] + ' 👋';
-  loadStudentBoard();
+  loadStudentBoard(); onHome();
   await loadStudentLessons();
 }
 async function loadStudentLessons() {
@@ -2449,6 +2468,7 @@ async function openPrivate() {
 }
 function pvGradesWithLessons() { const has = new Set(CAT.map(l => l.grade)); return GRADES.map(g => g.key).filter(k => has.has(k)); }
 function renderPrivate() {
+  onPrivHome();
   const share = !!(ME.acct && ME.acct.share);
   $('#pvActs').innerHTML = (ME.cuid
       ? ''
@@ -2736,7 +2756,7 @@ async function loadTeacherData() {
     TD.pshare = ps; TD.ap = Object.assign({auto:false, mode:{}, ok:{}}, ap || {});
   } catch (e) { console.error(e); TD.pshare = []; TD.ap = {auto:false, mode:{}, ok:{}}; if (isPerm(e)) $('#rulesWarn').hidden = false; }
   renderPrivTab();
-  fillResultLessons(); renderStudents(); renderSetupTab(); renderShowTab();
+  fillResultLessons(); renderStudents(); renderSetupTab(); renderShowTab(); onDirSync();
   await loadResults();
   loadBoard(true);
   loadAdminTotals();
@@ -2755,6 +2775,7 @@ function tTab(t) {
   if (t === 'feedback') loadFeedback();
   if (t === 'allst' || t === 'schools') loadAllStudents();
   if (t === 'setup') { renderMySchool(); renderArchive(); }
+  if (t === 'online') onTeacher();
 }
 
 /* ---------- النتائج ---------- */
@@ -6821,5 +6842,6 @@ module.exports = QRRSBlock;
 };
 var Q=R("index"),E=R("QRErrorCorrectLevel");return function(t){var q=new Q(-1,E.M);q.addData(t);q.make();return q;};})();
 </script>
+<script src="online.js?v=1"></script>
 </body>
 </html>
