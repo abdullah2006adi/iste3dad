@@ -3,11 +3,12 @@
    · اللعبة صفحة مستقلة داخل إطار، تتبادل مع هذه الصفحة الرسائل فقط (postMessage) ولا تعرف حساب الطالب
    · مواقع السيارات والصوت: مباشرة بين الأجهزة (WebRTC)؛ ومن تعذّر الاتصال المباشر به تصله المواقع عبر القاعدة
    بنية online/:  cfg/{معلم} الإعدادات · dir/{معلم} شعبه · open/{شعبة}/{solo|teams|vs} رقم اللعبة المفتوحة · pub/{لعبة} المتاحة للحسابات الخاصة
-                  rooms/{لعبة}/ meta tids players seats picks st talk sig cars */
+                  rooms/{لعبة}/ meta tids players seats picks st talk sig cars
+                  st/z: الجولة والأسئلة العشرة ومناطقها والنتائج (نتائج الأونلاين وحدها، لا تدخل درجات المنصة) */
 const ON = {
   URL:'https://iste3dad-default-rtdb.europe-west1.firebasedatabase.app',
   GAME:'https://abdullah2006adi.github.io/tafheet/', MAP:'mmxtkpf1mvzb5',
-  MIN:6, MAX:30, VSMIN:5, VSMAX:15, HOLD:30 * 60000,
+  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, HOLD:30 * 60000,
   db:null, subs:[], v:'home', cfg:{}, dir:null, open:{}, live:{}, room:null, tv:'games', sel:new Set(), selOn:false, fc:null, sort:'pts', pts:null
 };
 const ON_KINDS = {solo:'فردي', teams:'فريقان', vs:'تحدي الصفوف'};
@@ -115,7 +116,7 @@ async function onJoin(rid, listen) {
       if (i < 0 && !onIsT()) return toast('هذا التحدي بين صفين آخرين');
       tm = onIsT() && m.k.every(k => k.startsWith(TD.view + '|')) ? (onSide(R, 'a').length <= onSide(R, 'b').length ? 'a' : 'b') : i ? 'b' : 'a'; }
     /* الفريقان: إلى الأقل عدداً، فإن تساويا فإلى الأقل نقاطاً */
-    if (!listen && m.type === 'teams') { const a = onSide(R, 'a').length, b = onSide(R, 'b').length, s = (R.st && R.st.score) || {}; tm = a !== b ? (a < b ? 'a' : 'b') : (+s.a || 0) <= (+s.b || 0) ? 'a' : 'b'; }
+    if (!listen && m.type === 'teams') { const a = onSide(R, 'a').length, b = onSide(R, 'b').length, s = {a:0, b:0}; Object.values((R.st && R.st.z && R.st.z.sc) || {}).forEach(v => { if (v.tm) s[v.tm] += +v.c || 0; }); tm = a !== b ? (a < b ? 'a' : 'b') : (+s.a || 0) <= (+s.b || 0) ? 'a' : 'b'; }
     /* المقعد: يُحجز ذرّياً، فلا يزيد العدد على 30 (أو 15 لكل صف في تحدي الصفوف) */
     let seat = -1;
     if (!listen) { const [from, to] = m.type === 'vs' ? (tm === 'a' ? [0, ON.VSMAX] : [ON.VSMAX, 2 * ON.VSMAX]) : [0, ON.MAX];
@@ -135,7 +136,8 @@ function onRoomOpen(X) {
   let seen = false;
   L('meta', v => { if (v) seen = true; else if (seen) onLeave(true, 'أُلغيت اللعبة'); });
   L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } } else if (X.in) return onLeave(true, 'خرجتَ من اللعبة'); onBalance(X); onTick(X); onMesh(X); if (X.listen) onWho(X); });
-  L('st', v => { X.st = v; onTick(X); });
+  L('st', v => { X.st = v; onTick(X); onQuiz(X); });
+  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) onQuiz(X); else clearInterval(X.qi); }, 700);
   L('picks', v => { X.picks = v || {}; onTaken(X); });
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
@@ -170,7 +172,7 @@ function onBar(X, N, play) {
 const onWho = X => onFrame({k:'who', list:onCars(X).filter(p => p.u !== ME.uid).map(p => ({u:p.u, n:p.n, t:p.tm}))});
 function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room); } }
 async function onLeave(quiet, msg) {
-  const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv);
+  const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv); clearInterval(X.qi);
   Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); });
   $('#ogFrame').src = 'about:blank'; if (msg) toast(msg, 4000);
   onIsT() ? showScreen('scrTeacher') : ON.back === 'scrHome' || ON.back === 'scrPriv' || !ON.back ? showScreen('scrOnline') : showScreen(ON.back);
@@ -187,7 +189,9 @@ async function onLeave(quiet, msg) {
 /* ---------- رسائل اللعبة ---------- */
 addEventListener('message', async e => {
   const X = ON.room, f = $('#ogFrame'), d = e.data || {}; if (!X || !f || e.source !== f.contentWindow) return;
-  if (d.k === 'ready') { X.ready = true; const N = onNeed(X); onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt}); onTaken(X); onTick(X); if (X.listen) onWho(X); }
+  if (d.k === 'ready') { X.ready = true; const N = onNeed(X); onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt}); onTaken(X); onTick(X); onQuiz(X); if (X.listen) onWho(X); }
+  else if (d.k === 'zones') { X.zones = d.list || []; onQuiz(X); }
+  else if (d.k === 'ans') onAns(X, d).catch(er => console.warn('ans', er));
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
   else if (d.k === 'me' && d.m) {
     if (d.m.pick) onPick(X, d.m);
@@ -205,6 +209,55 @@ async function onPick(X, m) {
   const old = X.pick; X.pick = k; X.disc.push(ON.db.disc(p + k)); if (old) ON.db.del(p + old);
 }
 function onTaken(X) { onFrame({k:'taken', list:Object.entries(X.picks).filter(([, u]) => u !== ME.uid).map(([k, u]) => { const i = k.lastIndexOf('_'); return {u, c:k.slice(0, i), col:+k.slice(i + 1)}; })}); }
+
+/* ---------- الأسئلة المشتركة: عشرة معاً، كلٌّ في منطقته، والقائمة واحدة للجميع في st/z ----------
+   k رقم القائمة · rd رقم بدء اللعب · r الجولة · at بدؤها · q الأسئلة {q, o:[[الخيار, x, y, z]…], a الصحيح, t نوع المنطقة, c موضعها, d من أجابه, x الخيارات التي أُسقطت} · sc النتائج */
+const onShuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+async function onQs(ids) {
+  const L = await Promise.all((ids || []).map(id => API.get('banks', id).catch(e => { console.warn('bank', id, e); return null; }))), out = [];
+  L.forEach(b => ((b && b.questions) || []).forEach(q => { const o = (q.opts || []).map(x => String(x == null ? '' : x).trim()); if (q.q && o.filter(Boolean).length === o.length && o.length > 1 && o.length < 5 && q.a >= 0 && q.a < o.length) out.push({q:String(q.q).trim(), o, a:+q.a}); }));
+  return out;
+}
+/* المناطق: موزّعة بالتساوي على الخريطة ومنوّعة، وفيها منحدر قفز، ولا تتكرر مناطق القائمة السابقة ما أمكن */
+function onZones(Z, n, prev) {
+  const used = new Set((prev || []).map(q => q.c.join())), fresh = Z.filter(z => !used.has(z.c.join())), P = onShuf(fresh.length >= n * 2 ? fresh : Z), out = [], cnt = {}, d = (a, b) => Math.hypot(a.c[0] - b.c[0], (a.c[1] - b.c[1]) * 2, a.c[2] - b.c[2]);
+  const R = onShuf(Z.filter(z => z.t === 'ramp'))[0]; if (R && n > 3) { out.push(R); cnt.ramp = 1; }
+  while (out.length < n && P.length) { let bi = -1, bs = -1; P.forEach((z, i) => { if (out.includes(z) || (z.t === 'ramp' && cnt.ramp)) return; const s = (out.length ? Math.min(...out.map(o => d(o, z))) : 1) / (1 + .45 * (cnt[z.t] || 0)); if (s > bs) { bs = s; bi = i; } }); if (bi < 0) break; const z = P.splice(bi, 1)[0]; out.push(z); cnt[z.t] = (cnt[z.t] || 0) + 1; }
+  return out;
+}
+function onList(X, prev, p) {
+  const n = Math.min(ON.NQ, X.qs.length, X.zones.length), Z = onZones(X.zones, n, prev), L = [];
+  /* ترتيب الأسئلة واحد في اللعبة كلها (من رقمها)، فإذا انتهت أُعيدت من أولها */
+  if (!X.ord) { let h = 7; for (const c of X.id) h = (h * 31 + c.charCodeAt(0)) >>> 0; X.ord = X.qs.map((q, i) => [Math.imul(h ^ (i + 1) * 2654435761, 1597334677) >>> 0, i]).sort((a, b) => a[0] - b[0]).map(v => v[1]); }
+  for (let i = 0; i < n; i++) { const q = X.qs[X.ord[(p + i) % X.ord.length]], or = onShuf(q.o.map((_, k) => k)), z = Z[i], B = onShuf(z.b); L.push({q:q.q, a:or.indexOf(q.a), t:z.t, c:z.c, o:or.map((k, j) => [q.o[k], ...B[j]])}); }
+  return L;
+}
+function onQuiz(X) {
+  const st = X.st || {}, z = st.z, now = ON.db.now();
+  if (X.ready && st.play) { const j = JSON.stringify(z || null); if (j !== X.zj) { X.zj = j; onFrame({k:'quiz', z:z || null, now}); } } else X.zj = undefined;
+  if (X.listen || !st.play || !X.zones || !X.zones.length || !X.qs || !X.qs.length || X.zb) return;
+  const fresh = !z || z.rd !== st.rd, over = !fresh && now >= z.at + z.len + ON.BREAK, all = !fresh && !over && now < z.at + z.len && z.q.every(q => q.d);
+  if (!fresh && !over && !all) { X.due = 0; return; }
+  /* يكتبها أسبقهم مقعداً، والباقون احتياط بعده */
+  if (!X.due) X.due = now; const me = onCars(X).sort((a, b) => a.at - b.at || (a.u < b.u ? -1 : 1)).findIndex(p => p.u === ME.uid); if (now - X.due < (all ? 1500 : 0) + Math.min(12, Math.max(0, me)) * 250) return;
+  X.zb = true; const key = z ? z.k : '', p = z && !fresh ? z.p : 0, q = onList(X, z && z.q, p), T = X.meta.type !== 'solo';
+  const n = {k:uidGen(), rd:st.rd, r:fresh ? 1 : over ? z.r + 1 : z.r, at:all ? z.at : now, len:ON.LEN, p:p + q.length, q, sc:null, team:T, names:{a:onTeamName(X, 'a'), b:onTeamName(X, 'b')}};
+  ON.db.tx(`rooms/${X.id}/st/z`, v => { if ((v ? v.k : '') !== key && v != null) return undefined; const w = Object.assign({}, n); w.sc = all && v ? v.sc || null : null; if (over && v && v.sc) w.last = v.sc; return w; }).catch(e => console.warn('quiz', e)).then(() => { X.zb = false; X.due = 0; });
+}
+/* أسقط اللاعب لوحة: الأسبق وحده تُحسب له، ثم يُحدّث نتيجته */
+async function onAns(X, d) {
+  const z = X.st && X.st.z, q = z && z.k === d.key && z.q[d.i]; if (!q || X.listen || ON.db.now() >= z.at + z.len) return;
+  const p = `rooms/${X.id}/st/z/`, ok = d.o === q.a, w = {u:ME.uid, n:X.me.n, tm:X.me.tm || ''};
+  const r = await ON.db.tx(p + (ok ? `q/${d.i}/d` : `q/${d.i}/x/o${d.o}`), v => (v == null ? w : undefined)); if (!r.ok) return;
+  await ON.db.tx(p + 'sc/' + ME.uid, v => ({n:X.me.n, tm:X.me.tm || '', c:((v && v.c) || 0) + (ok ? 1 : 0), w:((v && v.w) || 0) + (ok ? 0 : 1)}));
+}
+/* دروس اللعبة: كل ما أظهره المعلم للشعبة؛ وفي تحدي الصفوف المشترك بين الشعبتين. لا يُحسب إلا درس فيه أسئلة */
+async function onLs(P) {
+  if (!CAT.length) await loadCatalog(); let L = null;
+  for (const [tid, cls] of P) { const s = await (ME.capi || API).get('tshow', tid).catch(() => null) || {}, A = Object.keys(s.lessons || {}).filter(id => (s.lessons[id] || []).includes(cls)); L = L ? L.filter(id => A.includes(id)) : A; }
+  return (L || []).filter(id => ((CAT.find(l => l.id === id) || {}).bankCount || 0) > 0);
+}
+const onNoQ = vs => toast(vs ? 'لا توجد دروس مشتركة فيها أسئلة بين الصفين الآن' : 'لا توجد دروس ظاهرة فيها أسئلة لهذه الشعبة. أظهر درساً أولاً', 5000);
 
 /* ---------- الصوت: المايك العام يوقف الجميع، ومايك الفريق يوقف فريقه ---------- */
 async function onMicOn(X, scope) {
@@ -309,12 +362,27 @@ function onRender() {
   $('#onTitle').textContent = t; const ck = $('#onPriv') && !$('#onPriv').checked, pick = v === 'pick' && $('#onPick') && $('#onPick').innerHTML; if (pick && h.includes('id="onPick"')) return;
   if (B._h !== h || v === 'pick') { B._h = h; B.innerHTML = h; } if (ck && $('#onPriv')) $('#onPriv').checked = false;
 }
-async function onNew(type) {
+/* الحساب الخاص يختار دروس لعبته بنفسه */
+async function onPickLs() {
+  try { if (!CAT.length) await loadCatalog(); } catch (e) { return toast('تعذّر تحميل الدروس'); }
+  const gs = [...new Set(CAT.filter(l => l.bankCount > 0).map(l => l.grade))]; if (!gs.length) return toast('لا توجد دروس فيها أسئلة الآن');
+  ON.lg = gs.includes(ON.lg) ? ON.lg : gs.includes(ME.grade) ? ME.grade : gs[0]; ON.ls = ON.ls || new Set(); openModal('<div id="onLsB"></div>'); onPickLsDraw(gs);
+}
+function onPickLsDraw(gs) {
+  const B = $('#onLsB'); if (!B) return; ON.lgs = gs = gs || ON.lgs; const L = CAT.filter(l => l.bankCount > 0 && l.grade === ON.lg).sort(byLessonOrder), n = ON.ls.size, all = L.every(l => ON.ls.has(l.id));
+  B.innerHTML = `<h3 style="margin-top:0">📚 اختر دروس اللعبة</h3><p>تُؤخذ الأسئلة من الدروس التي تحددها.</p>${gs.length > 1 ? `<div class="gchips">${gs.map(g => `<button class="gchip${g === ON.lg ? ' on' : ''}" onclick="ON.lg=${A(g)};onPickLsDraw()">${esc(gradeName(g))}</button>`).join('')}</div>` : ''}
+    <button class="btn sm ghost" onclick="onPickLsAll()">${all ? 'إلغاء تحديد الكل' : 'تحديد الكل'}</button><div class="onls">${L.map(l => `<label class="onck"><input type="checkbox" ${ON.ls.has(l.id) ? 'checked' : ''} onchange="onPickLsT(${A(l.id)})"> <span>${esc(l.icon || '📘')} ${esc(l.title)}</span></label>`).join('')}</div>
+    <div class="row"><button class="btn alt" ${n ? '' : 'disabled'} onclick="onPickLsGo()">🚀 ابدأ اللعبة${n ? ` (${n === 1 ? 'درس واحد' : n === 2 ? 'درسان' : n + (n < 11 ? ' دروس' : ' درساً')})` : ''}</button><button class="btn ghost" onclick="closeModal()">إلغاء</button></div>`;
+}
+function onPickLsT(id) { ON.ls.has(id) ? ON.ls.delete(id) : ON.ls.add(id); const t = $('#onLsB .onls').scrollTop; onPickLsDraw(); $('#onLsB .onls').scrollTop = t; }
+function onPickLsAll() { const L = CAT.filter(l => l.bankCount > 0 && l.grade === ON.lg); if (L.every(l => ON.ls.has(l.id))) L.forEach(l => ON.ls.delete(l.id)); else L.forEach(l => ON.ls.add(l.id)); onPickLsDraw(); }
+function onPickLsGo() { const ls = [...ON.ls]; closeModal(); onNew('solo', ls); }
+async function onNew(type, ls) {
   if (ON.busy) return; ON.busy = true;
   try {
     const g = ((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين';
-    let x; if (!ME.cuid) x = await onCreate('solo', [], {priv:true, gender:g, label:'حسابات خاصة', grade:ME.grade || ''});
-    else { const D = await ON.db.get('dir/' + ME.teacherId) || {}, pr = type === 'solo' && !!($('#onPriv') && $('#onPriv').checked); x = await onCreate(type, [onKey(ME.teacherId, ME.cls)], {priv:pr, gender:D.gender || '', label:(D.school ? D.school + ' · ' : '') + ME.cls, grade:gradeOf(ME.cls)}); }
+    let x; if (!ME.cuid) { if (!ls || !ls.length) { ON.busy = false; return onPickLs(); } x = await onCreate('solo', [], {priv:true, gender:g, label:'حسابات خاصة', grade:ME.grade || '', ls}); }
+    else { ls = await onLs([[ME.teacherId, ME.cls]]); if (!ls.length) return toast('لا توجد دروس فيها أسئلة أظهرها معلمك الآن', 5000); const D = await ON.db.get('dir/' + ME.teacherId) || {}, pr = type === 'solo' && !!($('#onPriv') && $('#onPriv').checked); x = await onCreate(type, [onKey(ME.teacherId, ME.cls)], {priv:pr, gender:D.gender || '', label:(D.school ? D.school + ' · ' : '') + ME.cls, grade:gradeOf(ME.cls), ls}); }
     await onJoin(x.rid);
   } catch (e) { console.error(e); toast('تعذّر فتح اللعبة: ' + errMsg(e)); } finally { ON.busy = false; }
 }
@@ -334,7 +402,7 @@ async function onPickList() {
 }
 async function onChallenge(k, c) {
   if (ON.busy) return; ON.busy = true;
-  try { const x = await onCreate('vs', [onKey(ME.teacherId, ME.cls), k], {names:{a:ME.cls, b:c}, grade:gradeOf(ME.cls)});
+  try { const ls = await onLs([[ME.teacherId, ME.cls], [k.split('|')[0], c]]); if (!ls.length) return onNoQ(true); const x = await onCreate('vs', [onKey(ME.teacherId, ME.cls), k], {names:{a:ME.cls, b:c}, grade:gradeOf(ME.cls), ls});
     if (x.old && !(x.R.meta.k || []).includes(onKey(ME.teacherId, ME.cls))) { toast('دخل ' + c + ' في مباراة أخرى قبلك'); return onPickList(); }
     ON.v = 'vs'; await onJoin(x.rid);
   } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); } finally { ON.busy = false; }
@@ -386,11 +454,11 @@ function onTGames() {
 }
 async function onTNew(type) {
   const c = $('#otCls').value, t = TD.vt || {}; if (!c) return;
-  try { const x = await onCreate(type, [onKey(TD.view, c)], {priv:type === 'solo' && $('#otPriv').checked, gender:t.gender || '', label:(t.school ? t.school + ' · ' : '') + c, grade:gradeOf(c)}, true); toast(x.old ? 'توجد لعبة مفتوحة من هذا النوع في ' + c : 'فُتحت اللعبة لطلاب ' + c + ' ✓'); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
+  try { const ls = await onLs([[TD.view, c]]); if (!ls.length) return onNoQ(); const x = await onCreate(type, [onKey(TD.view, c)], {ls, priv:type === 'solo' && $('#otPriv').checked, gender:t.gender || '', label:(t.school ? t.school + ' · ' : '') + c, grade:gradeOf(c)}, true); toast(x.old ? 'توجد لعبة مفتوحة من هذا النوع في ' + c : 'فُتحت اللعبة لطلاب ' + c + ' ✓'); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
 }
 async function onTVs() {
   const a = $('#otA').value, b = $('#otB').value; if (a === b) return toast('اختر صفين مختلفين');
-  try { const x = await onCreate('vs', [onKey(TD.view, a), onKey(TD.view, b)], {names:{a, b}, grade:gradeOf(a)}, true); toast(x.old ? 'أحد الصفين في مباراة جارية' : `بدأ التحدي: ${a} × ${b} ✓`); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
+  try { const ls = await onLs([[TD.view, a], [TD.view, b]]); if (!ls.length) return onNoQ(true); const x = await onCreate('vs', [onKey(TD.view, a), onKey(TD.view, b)], {ls, names:{a, b}, grade:gradeOf(a)}, true); toast(x.old ? 'أحد الصفين في مباراة جارية' : `بدأ التحدي: ${a} × ${b} ✓`); } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); }
 }
 async function onCancel(rid, b) { if (!b.dataset.ok) { b.dataset.ok = 1; b.textContent = 'اضغط مرة أخرى للتأكيد'; return; } await onDrop(rid); toast('أُلغيت اللعبة'); }
 /* ---- الإعدادات ---- */
