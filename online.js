@@ -195,7 +195,7 @@ function onFrPark() { const F = ON.fr, f = $('#ogFrame'); if (!F.live) return; i
 function onFrFree() { const F = ON.fr; if (!F.live) return; F.live = F.ready = F.park = false; F.out = 0; clearInterval(F.iv); F.iv = null; $('#ogFrame').src = 'about:blank'; }
 function onFrInit(X, kept) {
   X.ready = true; X.ack = false; const N = onNeed(X);
-  onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt, cap:2});   /* cap 2: هذه الصفحة ترسل التقرير المختصر لمن تسمّيه اللعبة وتحجبه عمّن تسمّيه (انظر «رسائل اللعبة») */
+  onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt, cap:3}); X.tw = undefined;   /* cap: 2 هذه الصفحة ترسل التقرير المختصر لمن تسمّيه اللعبة وتحجبه عمّن تسمّيه (انظر «رسائل اللعبة») · 3 وتُخفي شريطها فوق اللعبة أثناء اللعب إن كان للعبة قائمتها، وتأخذ منها «اللاعبون» و«الخروج» */
   onTaken(X); onTick(X); onQuiz(X); if (X.listen) onWho(X);
   /* لعبة باقية من قبل ولم تُجب (أغلقها الجهاز وهي واقفة): تُحمَّل من جديد */
   if (kept) setTimeout(() => { if (ON.room === X && !X.ack && ON.fr.live) { X.ready = false; onFrFree(); onFrOpen(); } }, ON.ACK || 4000);
@@ -287,7 +287,8 @@ function onBar(X, N, play) {
   $('#ogTitle').textContent = m.type === 'vs' ? `⚔️ ${m.names.a} × ${m.names.b}` : m.type === 'all' ? '🏆 تحدٍّ شامل' : '🎮 ' + ON_KINDS[m.type];
   $('#ogCount').textContent = `${onCars(X).length} / ${ON.MAX}`; $('#ogState').textContent = play ? '🟢 اللعبة جارية' : '⏳ ' + N.txt; $('#ogState').className = play ? 'go' : '';
   $('#ogList').innerHTML = onEyes(X) + list;
-  $('#scrOGame').classList.toggle('playing', (play || X.listen) && !X.show); $('#ogMore').textContent = !X.show ? '👥 اللاعبون' + (!X.listen && onPl(X).some(p => p.w) ? ' · 👁 المعلم يشاهد' : '') : '▲ إخفاء'; $('#ogMore').hidden = !play && !X.listen;
+  $('#scrOGame').classList.toggle('playing', (play || X.listen) && !X.show); $('#scrOGame').classList.toggle('gmenu', !!ON.fr.menu && !X.listen);
+  { const tw = !X.listen && onPl(X).some(p => p.w); if (X.tw !== tw) { X.tw = tw; onFrame({k:'eye', on:tw}); } }   /* «المعلم يشاهد» كان في الشريط: اللعبة تعرضه حين يُخفى */ $('#ogMore').textContent = !X.show ? '👥 اللاعبون' + (!X.listen && onPl(X).some(p => p.w) ? ' · 👁 المعلم يشاهد' : '') : '▲ إخفاء'; $('#ogMore').hidden = !play && !X.listen;
 }
 const onWho = X => onFrame({k:'who', list:onCars(X).filter(p => p.u !== ME.uid).map(p => ({u:p.u, n:p.n, t:p.tm}))});
 function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room); } }
@@ -312,12 +313,13 @@ async function onLeave(quiet, msg) {
 addEventListener('message', async e => {
   const X = ON.room, f = $('#ogFrame'), d = e.data || {}; if (!f || e.source !== f.contentWindow) return;
   /* اللعبة جاهزة للرسائل: إن كان صاحبها في لعبة أُبلغت بها، وإن كان قد خرج قبل اكتمال تحميلها وقفت تنتظر التالية */
-  if (d.k === 'ready') { if (!ON.fr.live) return; ON.fr.ready = true; ON.fr.park = !!d.park; if (X) { onMicOff(X); onFrInit(X); } else onFrPark(); return; }   /* لعبة فُتحت من جديد وسط اللعبة تبدأ ومايكها مغلق */
+  if (d.k === 'ready') { if (!ON.fr.live) return; ON.fr.ready = true; ON.fr.park = !!d.park; ON.fr.menu = !!d.menu;   /* menu: للعبة زر قائمة فيه «اللاعبون» و«الخروج»، فلا حاجة إلى شريطنا فوقها أثناء اللعب */ if (X) { onMicOff(X); onFrInit(X); } else onFrPark(); return; }   /* لعبة فُتحت من جديد وسط اللعبة تبدأ ومايكها مغلق */
   if (d.k === 'lost') { if (!X) onFrFree(); return; }
   if (!X) return; X.ack = true;
   if (d.k === 'zones') { X.zones = d.list || []; onQuiz(X); }
   else if (d.k === 'ans') onAns(X, d).catch(er => console.warn('ans', er));
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
+  else if (d.k === 'menu') { if (d.a === 'players') onMore(); else if (d.a === 'exit') onLeave(); }   /* من قائمة اللعبة */
   else if (d.k === 'me' && d.m) {
     if (d.m.pick) onPick(X, d.m);
     /* تخفيف الرسائل: مع التقرير الكامل m قد تعطي اللعبة تقريراً مختصراً b (35 بايتاً بدل نحو 200) وقائمتين: bin من يأخذ المختصر بدل الكامل،

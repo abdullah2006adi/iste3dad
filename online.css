@@ -22,6 +22,7 @@
 .ogbar .ogp{background:rgba(148,163,184,.28)}.ogbar .ogp.a{background:rgba(59,130,246,.5)}.ogbar .ogp.b{background:rgba(239,68,68,.5)}
 #scrOGame.playing #ogList,#scrOGame.playing .ogrow>:not(.red):not(#ogMore){display:none}
 #scrOGame.playing .ogbar{position:absolute;top:4px;left:50%;transform:translateX(-50%);z-index:2;background:none;padding:0;opacity:.6}
+#scrOGame.playing.gmenu .ogbar{display:none}/* للعبة قائمتها (اللاعبون والخروج فيها): لا شريط فوق السؤال */
 #scrOGame.playing .ogrow{gap:6px;flex-wrap:nowrap}#scrOGame.playing .ogbar .btn{font-size:14px;padding:0 8px;box-shadow:none}
 .onsws{display:flex;flex-wrap:wrap;gap:6px}
 .onsw{border:1.5px solid var(--line);background:rgba(148,163,184,.2);color:var(--muted);border-radius:12px;padding:3px 10px;font-family:inherit;font-size:17px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
