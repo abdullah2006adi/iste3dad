@@ -149,6 +149,35 @@ async function onGate() {
   return true;
 }
 
+/* ---------- إطار اللعبة يبقى جاهزاً بين لعبة وأخرى ----------
+   اللعبة تُحمَّل في الإطار عند أول دخول، ولا تُفرَّغ عند الخروج من اللعبة: تُبلَّغ {k:'park'} فتقف ساكنة صامتة، ومعها كل ما جُهّز فيها (السيارة والخريطة)،
+   والدخول التالي يرسل لها {k:'init'} من جديد فتبدأ فوراً بلا تحميل ولا تجهيز. تُفرَّغ من الذاكرة بعد خمس دقائق من مغادرة صفحة الأونلاين (ON.KEEP)،
+   والخروج من الحساب مثلها: خمس دقائق أيضاً (قد يخرج الطالب بالخطأ ثم يعود). وتُفرَّغ فوراً إذا أبلغت وهي واقفة أن الجهاز سحب ذاكرة رسمها
+   ({k:'lost'}) ليأخذ الدخول التالي لعبة سليمة.
+   نسخة قديمة من اللعبة لا تعرف الوقوف (لا تقول park في رسالة جاهزيتها): تُفرَّغ عند الخروج كما كان.
+   ON.fr: live اللعبة في الإطار · ready أبلغت أنها جاهزة للرسائل · park تعرف الوقوف · out متى غادر صاحبها صفحة الأونلاين · iv المراقب */
+ON.fr = {live:false, ready:false, park:false, out:0, iv:null}; ON.KEEP = 5 * 60000;
+const onInside = () => { const s = curScreen(), t = $('#tv-online'); return !!ON.room || ON.joining || s === 'scrOnline' || s === 'scrOGame' || (s === 'scrTeacher' && !!t && !t.hidden); };
+function onFrOpen() {   /* يعيد true إن كانت اللعبة في الإطار وجاهزة للرسائل */
+  const F = ON.fr; F.out = 0; if (F.live) return F.ready;
+  F.live = true; F.ready = false; $('#ogFrame').src = (DEMO && window.ONLINE_GAME) || ON.GAME;
+  if (!F.iv) F.iv = setInterval(() => {
+    if (!F.live) { clearInterval(F.iv); F.iv = null; return; }
+    if (onInside()) { F.out = 0; return; }
+    if (!F.out) F.out = Date.now(); else if (Date.now() - F.out >= ON.KEEP) onFrFree();
+  }, Math.min(5000, Math.max(250, ON.KEEP / 4)));
+  return false;
+}
+function onFrPark() { const F = ON.fr, f = $('#ogFrame'); if (!F.live) return; if (F.ready && !F.park) return onFrFree(); if (F.ready && f && f.contentWindow) f.contentWindow.postMessage({k:'park'}, '*'); }
+function onFrFree() { const F = ON.fr; if (!F.live) return; F.live = F.ready = F.park = false; F.out = 0; clearInterval(F.iv); F.iv = null; $('#ogFrame').src = 'about:blank'; }
+function onFrInit(X, kept) {
+  X.ready = true; X.ack = false; const N = onNeed(X);
+  onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt});
+  onTaken(X); onTick(X); onQuiz(X); if (X.listen) onWho(X);
+  /* لعبة باقية من قبل ولم تُجب (أغلقها الجهاز وهي واقفة): تُحمَّل من جديد */
+  if (kept) setTimeout(() => { if (ON.room === X && !X.ack && ON.fr.live) { X.ready = false; onFrFree(); onFrOpen(); } }, ON.ACK || 4000);
+}
+
 /* ---------- الدخول إلى لعبة ---------- */
 /* ملء الشاشة في اللعبة: الجوال يُخفي شريط المتصفح ما دام الطالب في اللعبة. والآيفون لا يسمح بذلك إلا لمن فتح المنصة من أيقونةٍ أضيفت من عنوانها الجديد، فتظهر له الطريقة */
 function onFull(on) {
@@ -194,7 +223,7 @@ async function onJoin(rid, listen) {
 function onRoomOpen(X) {
   const p = 'rooms/' + X.id + '/', L = (q, cb) => X.off.push(ON.db.on(p + q, v => { if (ON.room === X) cb(v); }));
   showScreen('scrOGame');
-  $('#ogFrame').src = (DEMO && window.ONLINE_GAME) || ON.GAME;
+  const had = onFrOpen();   /* اللعبة باقية في الإطار من لعبة سابقة: لا تحميل، وتُبلَّغ باللعبة الجديدة في آخر هذه الدالة */
   let seen = false;
   L('meta', v => { if (v) seen = true; else if (seen) onLeave(true, 'أُلغيت اللعبة'); });
   L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } } else if (X.in) return onLeave(true, 'خرجتَ من اللعبة'); onBalance(X); onTick(X); onMesh(X); if (X.listen) onWho(X); });
@@ -204,7 +233,7 @@ function onRoomOpen(X) {
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
   if (ME.role === 'student' && ME.cuid) X.off.push(ON.db.on('cfg/' + ME.teacherId, v => { if (ON.room !== X) return; ON.cfg[ME.teacherId] = v; if (!onMay(X.meta.type)) return onLeave(false, 'أوقف معلمك اللعب لك'); onFrame({k:'perm', mic:onMay('mic')}); if (!onMay('mic')) onMicOff(X); }));
-  onTick(X);
+  if (had) onFrInit(X, true); else onTick(X);
 }
 const onParse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 const onFrame = d => { const f = $('#ogFrame'); if (ON.room && ON.room.ready && f.contentWindow) f.contentWindow.postMessage(d, '*'); };
@@ -236,7 +265,7 @@ async function onLeave(quiet, msg) {
   onFull(false);
   const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv); clearInterval(X.qi);
   Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); });
-  $('#ogFrame').src = 'about:blank'; if (msg) toast(msg, 4000);
+  onFrPark(); if (msg) toast(msg, 4000);
   onIsT() ? showScreen('scrTeacher') : ON.back === 'scrHome' || ON.back === 'scrPriv' || !ON.back ? showScreen('scrOnline') : showScreen(ON.back);
   try {
     if (X.lg) { X.lgD(); ON.db.set(X.lg + '/out', ON.db.now()).catch(e => console.warn('log', e)); }
@@ -251,9 +280,12 @@ async function onLeave(quiet, msg) {
 
 /* ---------- رسائل اللعبة ---------- */
 addEventListener('message', async e => {
-  const X = ON.room, f = $('#ogFrame'), d = e.data || {}; if (!X || !f || e.source !== f.contentWindow) return;
-  if (d.k === 'ready') { X.ready = true; const N = onNeed(X); onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt}); onTaken(X); onTick(X); onQuiz(X); if (X.listen) onWho(X); }
-  else if (d.k === 'zones') { X.zones = d.list || []; onQuiz(X); }
+  const X = ON.room, f = $('#ogFrame'), d = e.data || {}; if (!f || e.source !== f.contentWindow) return;
+  /* اللعبة جاهزة للرسائل: إن كان صاحبها في لعبة أُبلغت بها، وإن كان قد خرج قبل اكتمال تحميلها وقفت تنتظر التالية */
+  if (d.k === 'ready') { if (!ON.fr.live) return; ON.fr.ready = true; ON.fr.park = !!d.park; if (X) { onMicOff(X); onFrInit(X); } else onFrPark(); return; }   /* لعبة فُتحت من جديد وسط اللعبة تبدأ ومايكها مغلق */
+  if (d.k === 'lost') { if (!X) onFrFree(); return; }
+  if (!X) return; X.ack = true;
+  if (d.k === 'zones') { X.zones = d.list || []; onQuiz(X); }
   else if (d.k === 'ans') onAns(X, d).catch(er => console.warn('ans', er));
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
   else if (d.k === 'me' && d.m) {
