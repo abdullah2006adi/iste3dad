@@ -648,3 +648,28 @@ async function onAnsOpen(day, rid, sid) {
     B.innerHTML = `<p>${esc(onKind(g))} · ${fmtDate(v.in)} · صحيحة: <b>${L.filter(x => x.k).length}</b> · خاطئة: <b>${L.filter(x => !x.k).length}</b></p><div class="onls">` + L.map((x, i) => `<div class="onan ${x.k ? 'ok' : 'no'}"><b>${i + 1}. ${esc(x.q)}</b><span>${x.k ? '✅' : '❌'} ${esc(x.o)}</span>${x.k ? '' : `<small>الصحيح: ${esc(x.r)}</small>`}</div>`).join('') + '</div>';
   } catch (e) { console.error(e); const B = $('#onAns'); if (B) B.innerHTML = '<p>تعذّر التحميل.</p>'; }
 }
+
+/* ---------- حافظة ملفات لعبة التفحيط (منقولة كما هي من مستودع مصدر اللعبة: platform/gamestore.js) ---------- */
+/* حافظة ملفات لعبة «تفحيط الأسئلة» في صفحة المنصة.
+   اللعبة تعمل في إطار من موقع آخر، وما يحفظه الإطار في جهاز آيفون وآيباد يُمسح عند إغلاق المتصفح. فتحفظ المنصة للعبة ملفاتها (السيارات والأناشيد والصور
+   والخريطة) في مخزنها هي، وتعيدها إليها عند الطلب. لا تقبل الطلبات إلا من موقع اللعبة نفسه، ولا تحفظ إلا تحت أسماء ملفات بسيطة.
+   الرسائل: {k:'st', id, op} — hello: ما المحفوظ؟ · get: أعطني ملفاً · put: احفظ ملفاً · keep: امسح ما ليس في القائمة (إلا ملفات الخرائط) · del: امسح النسخ القديمة من ملف خريطة */
+(function () {
+  var ORIGINS = window.GAME_STORE_ORIGINS || ['https://abdullah2006adi.github.io'], CN = 'tafheet-parts', BASE = '/__tafheet/', cache = null, opening = null;
+  function open() { return opening || (opening = window.caches ? caches.open(CN).then(function (c) { cache = c; }) : Promise.reject(new Error('no storage'))); }
+  function nameOf(r) { return decodeURIComponent(r.url.slice(r.url.lastIndexOf('/') + 1)); }
+  var OKNAME = /^[\w.-]{1,120}$/;
+  window.addEventListener('message', function (e) {
+    var d = e.data; if (!d || d.k !== 'st' || !e.source || ORIGINS.indexOf(e.origin) < 0) return;
+    var re = function (o) { o.k = 'st'; o.id = d.id; try { e.source.postMessage(o, e.origin, o.buf ? [o.buf] : []); } catch (x) { } };
+    if (d.op === 'hello') re({ wait: 1 });   // «موجودة، انتظري»: يصل فوراً، ثم الجواب بعد فتح المخزن
+    open().then(function () {
+      if (d.op === 'hello') return cache.keys().then(function (ks) { re({ ok: 1, have: ks.map(nameOf) }); });
+      if (d.op === 'get') return OKNAME.test(d.f) ? cache.match(BASE + d.f).then(function (r) { return r ? r.arrayBuffer() : null; }).then(function (a) { re(a ? { buf: a } : { none: 1 }); }) : re({ none: 1 });
+      if (d.op === 'put') return OKNAME.test(d.f) && d.buf instanceof ArrayBuffer ? cache.put(BASE + d.f, new Response(d.buf)).then(function () { re({ ok: 1 }); }) : re({ ok: 0 });
+      if (d.op === 'keep') { var K = {}; (d.files || []).forEach(function (f) { K[f] = 1; }); return cache.keys().then(function (ks) { ks.forEach(function (r) { var f = nameOf(r); if (!K[f] && f.indexOf('x-') !== 0) cache.delete(r); }); re({ ok: 1 }); }); }
+      if (d.op === 'del') { var pre = String(d.prefix || ''); if (pre.indexOf('x-') !== 0) return re({ ok: 0 }); return cache.keys().then(function (ks) { ks.forEach(function (r) { var f = nameOf(r); if (f.indexOf(pre) === 0 && f !== d.keep) cache.delete(r); }); re({ ok: 1 }); }); }
+      re({ ok: 0 });
+    }).catch(function () { re({ ok: 0 }); });
+  });
+})();
