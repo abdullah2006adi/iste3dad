@@ -195,7 +195,7 @@ function onFrPark() { const F = ON.fr, f = $('#ogFrame'); if (!F.live) return; i
 function onFrFree() { const F = ON.fr; if (!F.live) return; F.live = F.ready = F.park = false; F.out = 0; clearInterval(F.iv); F.iv = null; $('#ogFrame').src = 'about:blank'; }
 function onFrInit(X, kept) {
   X.ready = true; X.ack = false; const N = onNeed(X);
-  onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt});
+  onFrame({k:'init', uid:ME.uid, name:X.me.n, slot:Math.max(0, X.seat), team:X.me.tm, watch:X.listen, map:ON.MAP, mic:onMay('mic'), go:!!(X.st && X.st.play), txt:N.txt, cap:2});   /* cap 2: هذه الصفحة ترسل التقرير المختصر لمن تسمّيه اللعبة وتحجبه عمّن تسمّيه (انظر «رسائل اللعبة») */
   onTaken(X); onTick(X); onQuiz(X); if (X.listen) onWho(X);
   /* لعبة باقية من قبل ولم تُجب (أغلقها الجهاز وهي واقفة): تُحمَّل من جديد */
   if (kept) setTimeout(() => { if (ON.room === X && !X.ack && ON.fr.live) { X.ready = false; onFrFree(); onFrOpen(); } }, ON.ACK || 4000);
@@ -320,9 +320,12 @@ addEventListener('message', async e => {
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
   else if (d.k === 'me' && d.m) {
     if (d.m.pick) onPick(X, d.m);
-    if (d.m.s) { const j = JSON.stringify(d.m), P = onPl(X).filter(p => p.u !== ME.uid), to = [], ok = []; for (const p of P) { const c = X.mesh[p.u]; if (onOpen(c)) { ok.push(p.u); try { c.dc.send(j); } catch (er) {} } else to.push(p.u); }
-      /* زميل لم نتصل به: يوصله زميل ثالث متصل بنا نحن الاثنين. من اعتذر (nofw) نجرّب غيره */
-      if (to.length && ok.length && to.length <= ok.length && (X.fn = (X.fn || 0) + 1) % 2) for (const u of to) { const no = (X.nofw = X.nofw || {})[u] || {}, h = ok.find(k => !(no[k] > Date.now())); if (h) try { X.mesh[h].dc.send(JSON.stringify({fw:u, m:d.m})); } catch (er) {} } }
+    /* تخفيف الرسائل: مع التقرير الكامل m قد تعطي اللعبة تقريراً مختصراً b (35 بايتاً بدل نحو 200) وقائمتين: bin من يأخذ المختصر بدل الكامل،
+       وhold من لا يُرسل إليه شيء هذه المرة (زميل بعيد يكفيه تقرير كامل في الثانية). الباقون يأخذون الكامل كما كان. وvp موضع نظر المعلم المشاهد يُرسل كالتقرير */
+    if (d.m.s || d.m.vp) { const P = onPl(X).filter(p => p.u !== ME.uid), to = [], ok = [], bin = d.b && d.bin && d.bin.length ? new Set(d.bin) : null, hold = d.hold && d.hold.length ? new Set(d.hold) : null; let j = null;
+      for (const p of P) { if (hold && hold.has(p.u)) continue; const c = X.mesh[p.u]; if (onOpen(c)) { ok.push(p.u); try { if (bin && bin.has(p.u)) c.dc.send(d.b); else c.dc.send(j || (j = JSON.stringify(d.m))); } catch (er) {} } else to.push(p.u); }
+      /* زميل لم نتصل به: يوصله زميل ثالث متصل بنا نحن الاثنين. من اعتذر (nofw) نجرّب غيره. والمختصر يُمرَّر نصاً (b64) */
+      if (to.length && ok.length && to.length <= ok.length && (X.fn = (X.fn || 0) + 1) % 2) for (const u of to) { const no = (X.nofw = X.nofw || {})[u] || {}, h = ok.find(k => !(no[k] > Date.now())); if (h) try { X.mesh[h].dc.send(JSON.stringify({fw:u, m:bin && bin.has(u) ? {u:ME.uid, b64:btoa(String.fromCharCode(...new Uint8Array(d.b)))} : d.m})); } catch (er) {} } }
   }
 });
 /* حجز السيارة ولونها ذرّياً: لا يتشابه اثنان ولو اختارا في اللحظة نفسها */
@@ -429,7 +432,9 @@ function onMesh(X) {
 function onPc(X, u, id) {
   const pc = new RTCPeerConnection(ON_ICE), old = X.mesh[u], c = X.mesh[u] = {pc, id, n:(old && old.n) || 0}; if (old) { try { old.pc.close(); } catch (e) {} if (old.au) old.au.remove(); }
   if (!onPv()) pc.ontrack = e => { const a = c.au || (c.au = document.createElement('audio')); a.autoplay = true; a.playsInline = true; a.srcObject = e.streams[0] || new MediaStream([e.track]); document.body.appendChild(a); a.play().catch(() => {}); };
-  c.wire = dc => { c.dc = dc; dc.onmessage = ev => { if (ON.room !== X) return; const m = onParse(ev.data); if (!m) return;
+  c.wire = dc => { c.dc = dc; dc.binaryType = 'arraybuffer'; dc.onmessage = ev => { if (ON.room !== X) return;
+    if (typeof ev.data !== 'string') { if (ev.data instanceof ArrayBuffer) onFrame({k:'peer', u, b:ev.data}); return; }   /* تقرير مختصر: من القناة إلى اللعبة كما هو، وصاحبه صاحب القناة */
+    const m = onParse(ev.data); if (!m) return;
     if (m.fw) { const t = X.mesh[m.fw]; try { if (onOpen(t)) t.dc.send(JSON.stringify(m.m)); else dc.send(JSON.stringify({nofw:m.fw})); } catch (e) {} return; }
     if (m.nofw) { X.nofw = X.nofw || {}; (X.nofw[m.nofw] = X.nofw[m.nofw] || {})[u] = Date.now() + 10000; return; }
     onFrame({k:'peer', m}); }; };
