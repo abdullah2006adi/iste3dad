@@ -230,7 +230,7 @@ async function onJoin(rid, listen) {
       if (i < 0 && !onIsT()) return toast('هذا التحدي بين صفين آخرين');
       tm = onIsT() && m.k.every(k => k.startsWith(TD.view + '|')) ? (onSide(R, 'a').length <= onSide(R, 'b').length ? 'a' : 'b') : i ? 'b' : 'a'; }
     /* الفريقان: إلى الأقل عدداً، فإن تساويا فإلى الأقل نقاطاً */
-    if (!listen && m.type === 'teams') { const a = onSide(R, 'a').length, b = onSide(R, 'b').length, s = {a:0, b:0}; Object.values((R.st && R.st.z && R.st.z.sc) || {}).forEach(v => { if (v.tm) s[v.tm] += +v.c || 0; }); tm = a !== b ? (a < b ? 'a' : 'b') : (+s.a || 0) <= (+s.b || 0) ? 'a' : 'b'; }
+    if (!listen && m.type === 'teams') { const a = onSide(R, 'a').length, b = onSide(R, 'b').length, s = {a:0, b:0}; Object.values((R.st && R.st.z && R.st.z.sc) || {}).forEach(v => { if (v.tm) s[v.tm] += onPts(v); }); tm = a !== b ? (a < b ? 'a' : 'b') : (+s.a || 0) <= (+s.b || 0) ? 'a' : 'b'; }
     /* شامل: الطالب في فريق شعبته (والمعلم في أقل شعبه لاعبين). ومكانه في شعبته يُحجز ذرّياً قبل مقعده، فلا يزيد لاعبو الشعبة على 10 */
     if (!listen && m.type === 'all') {
       const T = m.t || [], mine = [...new Set((m.k || []).map((k, i) => ((onIsT() ? k.startsWith(TD.view + '|') : k === onKey(ME.teacherId, ME.cls)) ? T[i] : '')).filter(Boolean))].sort((x, y) => onSide(R, x).length - onSide(R, y).length);
@@ -316,8 +316,10 @@ addEventListener('message', async e => {
   if (d.k === 'ready') { if (!ON.fr.live) return; ON.fr.ready = true; ON.fr.park = !!d.park; ON.fr.menu = !!d.menu;   /* menu: للعبة زر قائمة فيه «اللاعبون» و«الخروج»، فلا حاجة إلى شريطنا فوقها أثناء اللعب */ if (X) { onMicOff(X); onFrInit(X); } else onFrPark(); return; }   /* لعبة فُتحت من جديد وسط اللعبة تبدأ ومايكها مغلق */
   if (d.k === 'lost') { if (!X) onFrFree(); return; }
   if (!X) return; X.ack = true;
-  if (d.k === 'zones') { X.zones = d.list || []; onQuiz(X); }
+  if (d.k === 'zones') { X.zones = d.list || []; X.spots = d.spots || []; onQuiz(X); }
   else if (d.k === 'ans') onAns(X, d).catch(er => console.warn('ans', er));
+  else if (d.k === 'gold') X.gz = d.i;   /* أوسط مكان بين السيارات الآن، للسؤال الذهبي (رقمه في قائمة المناطق) */
+  else if (d.k === 'pc') onPiece(X, d).catch(er => console.warn('pc', er));
   else if (d.k === 'mic') { if (d.on) onMicOn(X, d.scope); else onMicOff(X); }
   else if (d.k === 'menu') { if (d.a === 'players') onMore(); else if (d.a === 'exit') onLeave(); }   /* من قائمة اللعبة */
   else if (d.k === 'me' && d.m) {
@@ -355,23 +357,27 @@ function onZones(Z, n, prev) {
   while (out.length < n && P.length) { let bi = -1, bs = -1; P.forEach((z, i) => { if (out.includes(z) || (z.t === 'ramp' && cnt.ramp)) return; const s = (out.length ? Math.min(...out.map(o => d(o, z))) : 1) / (1 + .45 * (cnt[z.t] || 0)); if (s > bs) { bs = s; bi = i; } }); if (bi < 0) break; const z = P.splice(bi, 1)[0]; out.push(z); cnt[z.t] = (cnt[z.t] || 0) + 1; }
   return out;
 }
-function onList(X, prev, p) {
-  const n = Math.min(ON.NQ, X.qs.length, X.zones.length), Z = onZones(X.zones, n, prev), L = [];
+function onList(X, prev, p, gold) {
+  const n = gold ? 1 : Math.min(ON.NQ, X.qs.length, X.zones.length), L = [];
+  /* السؤال الذهبي (البند 40): سؤال واحد، في المكان الذي اقترحته اللعبة (أوسط ما يكون بين السيارات)، وإلا في مكان غير أماكن القائمة السابقة. لا يكون فوق منحدر قفز */
+  let Z; if (gold) { const g = X.zones[X.gz], fit = z => z && z.t !== 'ramp' && !z.air; Z = [fit(g) ? g : onZones(X.zones.filter(fit), 1, prev)[0]]; if (!Z[0]) return L; } else Z = onZones(X.zones, n, prev);
   /* ترتيب الأسئلة واحد في اللعبة كلها (من رقمها)، فإذا انتهت أُعيدت من أولها */
   if (!X.ord) { let h = 7; for (const c of X.id) h = (h * 31 + c.charCodeAt(0)) >>> 0; X.ord = X.qs.map((q, i) => [Math.imul(h ^ (i + 1) * 2654435761, 1597334677) >>> 0, i]).sort((a, b) => a[0] - b[0]).map(v => v[1]); }
-  for (let i = 0; i < n; i++) { const q = X.qs[X.ord[(p + i) % X.ord.length]], or = onShuf(q.o.map((_, k) => k)), z = Z[i], B = onShuf(z.b); L.push({q:q.q, a:or.indexOf(q.a), t:z.t, c:z.c, o:or.map((k, j) => [q.o[k], ...B[j]])}); }
+  for (let i = 0; i < n; i++) { const q = X.qs[X.ord[(p + i) % X.ord.length]], or = onShuf(q.o.map((_, k) => k)), z = Z[i], B = onShuf(z.b); L.push(Object.assign({q:q.q, a:or.indexOf(q.a), t:z.t, c:z.c, o:or.map((k, j) => [q.o[k], ...B[j]])}, gold ? {gold:1} : {})); }
   return L;
 }
 function onQuiz(X) {
   const st = X.st || {}, z = st.z, now = ON.db.now();
-  if (X.ready && st.play) { const j = JSON.stringify(z || null); if (j !== X.zj) { X.zj = j; onFrame({k:'quiz', z:z || null, now}); } } else X.zj = undefined;
+  if (X.ready && st.play) { const j = JSON.stringify(z || null); if (j !== X.zj) { X.zj = j; onFrame({k:'quiz', z:z || null, now}); } const pj = JSON.stringify(st.pc || null); if (pj !== X.pj) { X.pj = pj; onFrame({k:'pieces', pc:st.pc || null}); } } else X.zj = X.pj = undefined;
+  onPieces(X, st, now);
   if (X.listen || !st.play || !X.zones || !X.zones.length || !X.qs || !X.qs.length || X.zb) return;
   const fresh = !z || z.rd !== st.rd, over = !fresh && now >= z.at + z.len + ON.BREAK, all = !fresh && !over && now < z.at + z.len && z.q.every(q => q.d);
   if (!fresh && !over && !all) { X.due = 0; return; }
   /* يكتبها أسبقهم مقعداً، والباقون احتياط بعده */
   if (!X.due) X.due = now; const me = onCars(X).sort((a, b) => a.at - b.at || (a.u < b.u ? -1 : 1)).findIndex(p => p.u === ME.uid); if (now - X.due < (all ? 1500 : 0) + Math.min(12, Math.max(0, me)) * 250) return;
-  X.zb = true; const key = z ? z.k : '', p = z && !fresh ? z.p : 0, q = onList(X, z && z.q, p), T = X.meta.type !== 'solo';
-  const n = {k:uidGen(), rd:st.rd, r:fresh ? 1 : over ? z.r + 1 : z.r, at:all ? z.at : now, len:ON.LEN, p:p + q.length, q, sc:null, team:T, names:X.meta.type === 'all' ? X.meta.names : {a:onTeamName(X, 'a'), b:onTeamName(X, 'b')}};
+  /* بعد كل قائمة أُجيبت كلها: السؤال الذهبي، سؤال واحد للجميع؛ وبعده القائمة التالية */
+  X.zb = true; const key = z ? z.k : '', p = z && !fresh ? z.p : 0, T = X.meta.type !== 'solo'; let q = all && !z.g ? onList(X, z.q, p, true) : [], gold = q.length > 0; if (!gold) q = onList(X, z && z.q, p);
+  const n = {k:uidGen(), rd:st.rd, r:fresh ? 1 : over ? z.r + 1 : z.r, at:all ? z.at : now, len:ON.LEN, p:p + q.length, q, sc:null, team:T, names:X.meta.type === 'all' ? X.meta.names : {a:onTeamName(X, 'a'), b:onTeamName(X, 'b')}}; if (gold) n.g = 1;
   ON.db.tx(`rooms/${X.id}/st/z`, v => { if ((v ? v.k : '') !== key && v != null) return undefined; const w = Object.assign({}, n); w.sc = all && v ? v.sc || null : null; if (over && v && v.sc) w.last = v.sc; return w; }).catch(e => console.warn('quiz', e)).then(() => { X.zb = false; X.due = 0; });
 }
 /* أسقط اللاعب لوحة: الأسبق وحده تُحسب له، ثم يُحدّث نتيجته */
@@ -380,7 +386,40 @@ async function onAns(X, d) {
   const p = `rooms/${X.id}/st/z/`, ok = d.o === q.a, w = {u:ME.uid, n:X.me.n, tm:X.me.tm || ''};
   const r = await ON.db.tx(p + (ok ? `q/${d.i}/d` : `q/${d.i}/x/o${d.o}`), v => (v == null ? w : undefined)); if (!r.ok) return;
   if (X.lg) { const k = ok ? 'c' : 'w'; X[k + 'n'] = (X[k + 'n'] || 0) + 1; ON.db.set(X.lg + '/' + k, X[k + 'n']).catch(() => {}); ON.db.set(`loga/${X.meta.day}/${X.id}/${X.sid}/${uidGen()}`, {q:q.q, o:q.o[d.o][0], r:q.o[q.a][0], k:ok ? 1 : 0, at:ON.db.now()}).catch(e => console.warn('loga', e)); }
-  await ON.db.tx(p + 'sc/' + ME.uid, v => ({n:X.me.n, tm:X.me.tm || '', c:((v && v.c) || 0) + (ok ? 1 : 0), w:((v && v.w) || 0) + (ok ? 0 : 1)}));
+  let gain = 0; const r2 = await ON.db.tx(p + 'sc/' + ME.uid, v => { const n = onScore(v, X, ok ? (q.gold ? ON_PT.gold : ON_PT.ok) : -1); gain = n.p - onPts(v); return n; }); if (r2.ok) onLogPts(X, gain);
+}
+/* النقاط (البند 40): الإجابة الصحيحة 10، وكل خامس إجابة صحيحة متتالية 50 إضافية ثم يبدأ العد من جديد (الخاطئة تصفّره)، والسؤال الذهبي 50.
+   اللعبة تعدّ بالطريقة نفسها في اللعب الفردي (PT في 07-boards.js): من غيّر واحدة غيّر الأخرى.
+   نتيجة اللاعب: c الصحيحة · w الخاطئة · s الصحيحة المتتالية · p النقاط. g ما تجلبه إجابة صحيحة (سالب: إجابة خاطئة، صفر: لا إجابة)، وadd نقاط قطعة مبعثرة */
+const ON_PT = {ok:10, gold:50, run:5, more:50};
+const onPts = v => (v ? (v.p != null ? +v.p || 0 : (v.c || 0) * ON_PT.ok) : 0);   /* نقاط نتيجة: المكتوبة، ولمن كتبتها صفحة أقدم (بلا نقاط) كل إجابة صحيحة بعشر */
+/* سجل المعلم يحفظ مع عدد الصحيحة والخاطئة نقاط الطالب في جلسته كلها (p: تُجمع عبر الجولات)، فنتيجة اللعبة فيه بالنقاط التي رآها الطلاب */
+function onLogPts(X, gain) { if (!X.lg || !(gain > 0)) return; X.pn = (X.pn || 0) + gain; ON.db.set(X.lg + '/p', X.pn).catch(() => {}); }
+function onScore(v, X, g, add) {
+  const o = v || {}; let c = o.c || 0, w = o.w || 0, s = o.s || 0, p = onPts(v) + (add || 0);
+  if (g > 0) { c++; p += g; if (++s >= ON_PT.run) { s = 0; p += ON_PT.more; } } else if (g < 0) { w++; s = 0; }
+  return {n:X.me.n, tm:X.me.tm || '', c, w, s, p};
+}
+/* ---------- القطع المبعثرة (البند 40): خمس قطع في الخريطة كلها، على كل قطعة رقمها من 1 إلى 10 وهو نقاطها، ومن سبق إليها أخذها وحده. إذا أُخذت كلها ظهرت خمس جديدة.
+   في st/pc: k رقم المجموعة · L القطع [[النقاط, x, y, z]…] · t من أخذ كل قطعة {p0:{u,n}…}. الأماكن من اللعبة (spots مع المناطق): أماكن تصل إليها السيارة ---------- */
+const ON_PCW = [25, 19, 14.4, 11, 8.33, 6.27, 4.71, 3.54, 2.66, 2];   /* كم مرة يأتي كل رقم: الواحد نحو مرة في كل أربع، والخمسة مرة في كل اثنتي عشرة، والعشرة مرة في كل خمسين (القائمة نفسها في اللعبة: PCW في 25c-pieces.js) */
+function onPieces(X, st, now) {
+  if (X.listen || !st.play || !X.spots || X.spots.length < 5 || X.pb) return; const pc = st.pc, n = pc && pc.L ? pc.L.length : 0;
+  if (n && Object.keys(pc.t || {}).length < n) { X.pdue = 0; return; }
+  /* يكتبها أسبقهم مقعداً، والباقون احتياط بعده (كقائمة الأسئلة) */
+  if (!X.pdue) X.pdue = now; const me = onCars(X).sort((a, b) => a.at - b.at || (a.u < b.u ? -1 : 1)).findIndex(p => p.u === ME.uid); if (now - X.pdue < (n ? 1200 : 0) + Math.min(12, Math.max(0, me)) * 250) return;
+  /* متباعدة ما أمكن، وليست عند لوحات سؤال قائم */
+  X.pb = true; const key = pc ? pc.k : '', busy = ((st.z && st.z.q) || []).filter(q => !q.d).map(q => q.c), S = onShuf(X.spots), L = [], d = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+  for (const gap of [150, 90, 40, 0]) { for (const s of S) { if (L.length >= 5) break; if (L.includes(s) || busy.some(c => d(c, s) < 60) || L.some(q => d(q, s) < gap)) continue; L.push(s); } if (L.length >= 5) break; }
+  const val = () => { let r = Math.random() * 96.91; for (let i = 0; i < 10; i++) { r -= ON_PCW[i]; if (r < 0) return i + 1; } return 1; };
+  if (!L.length) { X.pb = false; return; }
+  ON.db.tx(`rooms/${X.id}/st/pc`, v => ((v ? v.k : '') !== key && v != null ? undefined : {k:uidGen(), L:L.map(s => [val(), s[0], s[1], s[2]])})).catch(e => console.warn('pieces', e)).then(() => { X.pb = false; X.pdue = 0; });
+}
+/* بلغ اللاعب قطعة: الأسبق وحده تُحسب له، ونقاطها تُضاف إلى نقاطه في الجولة الجارية */
+async function onPiece(X, d) {
+  const st = X.st || {}, pc = st.pc, z = st.z, it = pc && pc.k === d.key && pc.L && pc.L[d.i]; if (!it || X.listen || !z || ON.db.now() >= z.at + z.len) return;
+  const r = await ON.db.tx(`rooms/${X.id}/st/pc/t/p${d.i | 0}`, v => (v == null ? {u:ME.uid, n:X.me.n} : undefined)); if (!r.ok) return;
+  const r2 = await ON.db.tx(`rooms/${X.id}/st/z/sc/${ME.uid}`, v => onScore(v, X, 0, +it[0] || 0)); if (r2.ok) onLogPts(X, +it[0] || 0);
 }
 /* دروس اللعبة: كل ما أظهره المعلم للشعبة؛ وفي تحدي الصفوف المشترك بين الشعبتين. لا يُحسب إلا درس فيه أسئلة */
 async function onLs(P) {
@@ -740,10 +779,10 @@ function onTLogView(L, chips) {
   const bar = chips([['g', '🎮 الألعاب'], ['s', '👥 الطلاب']], v, 'onLv') + (C.length > 1 ? `<div class="gchips"><button class="gchip${f ? '' : ' on'}" onclick="ON.lc='';onTRender(true)">كل الشعب</button>${C.map(c => `<button class="gchip${c === f ? ' on' : ''}" onclick="ON.lc=${A(c)};onTRender(true)">${esc(c)}</button>`).join('')}</div>` : '');
   /* «شامل» يظهر في سجل المعلم إذا دخله أحد من شعبه (مؤشره يُكتب لكل معلمي المجموعة عند فتحه) */
   if (v === 'g') { const G = L.filter(g => (g.type === 'all' ? g.PL.some(x => x.tid === TD.view && (!f || x.cls === f)) : !f || (g.cls || []).includes(f))); if (!G.length) return bar + '<p>لا توجد ألعاب مسجَّلة في هذه الفترة.</p>';
-    return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', al = g.type === 'all', nm = al ? g.tn || {} : {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + (x.c || 0), 0);
+    return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', al = g.type === 'all', nm = al ? g.tn || {} : {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, hasP = g.PL.some(x => x.p != null), pv = x => (x.p != null ? +x.p || 0 : (x.c || 0) * (hasP ? ON_PT.ok : 1)), pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + pv(x), 0);   /* لعبة سُجّلت قبل النقاط (البند 40): نتيجتها عدد الإجابات الصحيحة كما كانت */
       const tms = al ? [...new Set(g.PL.map(x => x.tm).filter(Boolean))].sort((x, y) => pts(y) - pts(x) || onTmI(x) - onTmI(y)) : ['a', 'b'], win = al && !g.live && tms.length > 1 && pts(tms[0]) > pts(tms[1]) ? tms[0] : '';
       return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : al ? '🏆 ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : ''}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ' · ' + tms.map(t => `<span class="ogp ${al ? 'tc' : t}"${al ? ` style="--tc:${onCol(t)}"` : ''}>${t === win ? '🏆 ' : ''}${esc(nm[t] || '')}: ${pts(t)}</span>`).join(' ') : ''}</p>
-        ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T && !al ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T && !al ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
+        ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T && !al ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', ...(hasP ? ['النقاط'] : []), '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => pv(b) - pv(a) || (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T && !al ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', ...(hasP ? [`<b>${pv(x)}</b>`] : []), x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
   const M = {}; L.forEach(g => g.PL.forEach(x => { if (x.t || x.tid !== TD.view || (f && x.cls !== f)) return; const m = M[x.u] = M[x.u] || {u:x.u, n:x.n, cls:x.cls, S:[], G:new Set(), play:0, c:0, w:0, last:0}; m.S.push(x); m.G.add(g.id); m.play += x.play; m.c += x.c || 0; m.w += x.w || 0; m.last = Math.max(m.last, x.in); }));
   const R = Object.values(M).sort((a, b) => b.c - a.c || b.play - a.play), one = ON.lu && M[ON.lu];
   if (one) return bar + `<h3>${esc(one.n)} · ${esc(one.cls)}</h3><button class="btn sm ghost" onclick="ON.lu='';onTRender(true)">↩ كل الطلاب</button>` + onTbl(['نوع اللعبة', 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], one.S.sort((a, b) => b.in - a.in).map(x => [esc(onKind(x.g)), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)]));
