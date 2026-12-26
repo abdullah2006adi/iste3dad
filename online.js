@@ -2,7 +2,7 @@
    · البيانات في القاعدة الفورية (Realtime Database) تحت online/ — لا تمسّ قاعدة المنصة (Firestore) ولا الدرجات
    · اللعبة صفحة مستقلة داخل إطار، تتبادل مع هذه الصفحة الرسائل فقط (postMessage) ولا تعرف حساب الطالب
    · مواقع السيارات والصوت: مباشرة بين الأجهزة (WebRTC) فقط، ولا تمر بالقاعدة أبداً (القاعدة تُحاسب على ما ينزل منها). شبكة تمنع الاتصال المباشر = لا تدخل اللعبة
-   بنية online/:  cfg/{معلم} الإعدادات · dir/{معلم} شعبه · open/{شعبة}/{solo|teams|vs} رقم اللعبة المفتوحة · pub/{لعبة} المتاحة للحسابات الخاصة
+   بنية online/:  cfg/{معلم} الإعدادات · dir/{معلم} شعبه · open/{شعبة}/{solo|teams|vs|all} رقم اللعبة المفتوحة · pub/{لعبة} المتاحة للحسابات الخاصة
                   rooms/{لعبة}/ meta tids players seats picks st talk sig
                   on/{لاعب} رقم لعبته: لعدّ اللاعبين الآن في المنصة كلها · lim/max الحد الأعلى لهم (يغيّره المدير)
                   log/{يوم}/{لعبة}/ g بيانات اللعبة · tids معلموها · s/{دخول} من دخل ومتى وخرج ونتيجته · pg فترات اللعب الفعلي — و loga: إجابات كل دخول (تُحمَّل عند طلبها) · logt/{معلم}/{يوم}/{لعبة} فهرس المعلم
@@ -10,10 +10,20 @@
 const ON = {
   URL:'https://iste3dad-default-rtdb.europe-west1.firebasedatabase.app',
   GAME:'https://abdullah2006adi.github.io/tafheet/', MAP:'mmxtkpf1mvzb5',
-  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, CAP:100, BLOCK:45000, HOLD:30 * 60000,
+  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, ALLMAX:10, CAP:100, BLOCK:45000, HOLD:30 * 60000,
   db:null, subs:[], v:'home', cfg:{}, dir:null, open:{}, live:{}, room:null, tv:'games', sel:new Set(), selOn:false, fc:null, sort:'pts', pts:null
 };
-const ON_KINDS = {solo:'فردي', teams:'فريقان', vs:'تحدي الصفوف'};
+const ON_KINDS = {solo:'فردي', teams:'فريقان', vs:'تحدي الصفوف (صفان)', all:'تحدي الصفوف (شامل)'};
+const ON_SLOTS = ['solo', 'teams', 'vs', 'all'];
+/* قسم «تحدي الصفوف» فيه وضعان: «صفان» (vs: صف ضد صف) و«شامل» (all: كل شعب الصف الدراسي في المدرسة في لعبة واحدة، ولكل شعبة نقاطها، والفوز للأكثر نقاطاً).
+   خيار المعلم «تحدي الصفوف» (vs) يحكم الوضعين معاً */
+const onPerm = t => (t === 'all' ? 'vs' : t);
+/* الفرق: في «شامل» كل شعبة فريق، معرّفه حرف بترتيب أسماء الشعب (a, b, c…)، والشعبة الواحدة فريق واحد ولو سجّلها معلمان.
+   لكل فريق لون ثابت بترتيبه، وهو نفسه في اللعبة (TEAM_RGB في مصدر اللعبة): الأول أزرق والثاني أحمر كما في «فريقان» و«صفان» */
+const ON_COLS = ['37,99,235', '220,38,38', '217,119,6', '147,51,234', '8,145,178', '219,39,119', '146,64,14', '71,85,105', '101,163,13', '202,138,4', '13,148,136', '79,70,229'];
+const onTmId = i => (i < 26 ? String.fromCharCode(97 + i) : 'z' + i);
+const onTmI = tm => { const t = String(tm || 'a'); return t.length > 1 ? +t.slice(1) || 0 : Math.max(0, t.charCodeAt(0) - 97); };
+const onCol = tm => ON_COLS[onTmI(tm) % ON_COLS.length];
 const ON_OPTS = [['on', '🎮', 'وضع أونلاين'], ['solo', '👤', 'فردي'], ['teams', '👥', 'فريقان'], ['vs', '⚔️', 'تحدي الصفوف'], ['mic', '🎙️', 'المايك']];
 const onKey = (tid, cls) => tid + '|' + String(cls).replace(/[.#$\[\]\/]/g, '-');
 const onSchool = s => String(s || '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
@@ -71,6 +81,11 @@ const onCars = r => onPl(r).filter(p => !p.w);
 /* المعلم الذي يشاهد بلا لعب: اسمه ظاهر للجميع (أما انتقاله بين سيارات الطلاب فلا يُرسَل لأحد) */
 const onEyes = r => { const L = onPl(r).filter(p => p.w); return L.length ? `<div class="ogt">${L.map(p => `<span class="ogp t">👁 ${esc(p.n)} (يشاهد)</span>`).join('')}</div>` : ''; };
 const onSide = (r, s) => onCars(r).filter(p => p.tm === s);
+/* الفرق المعروضة: في «شامل» الشعب التي فيها لاعبون الآن، وفي غيره الفريقان */
+const onTms = r => (r.meta.type === 'all' ? Object.keys(r.meta.names || {}).filter(s => onSide(r, s).length).sort((x, y) => onTmI(x) - onTmI(y)) : ['a', 'b']);
+/* شريحة اسم اللاعب بلون فريقه، وسطر الفريق باسمه وعدده */
+const onChip = (r, p, say) => { const c = !!p.tm && r.meta.type === 'all'; return `<span class="ogp${p.tm ? (c ? ' tc' : ' ' + p.tm) : ''}${p.t ? ' t' : ''}${say ? ' say' : ''}"${c ? ` style="--tc:${onCol(p.tm)}"` : ''}>${say ? '🎙️ ' : ''}${esc(p.n)}</span>`; };
+const onTeamRow = (r, s, chips) => { const c = r.meta.type === 'all'; return `<div class="ogt ${c ? 'tc' : s}"${c ? ` style="--tc:${onCol(s)}"` : ''}><b>${esc(onTeamName(r, s))} (${onSide(r, s).length})</b>${chips}</div>`; };
 async function onRead(rid) { const R = {id:rid}, P = ['meta', 'players', 'st']; (await Promise.all(P.map(k => ON.db.get(`rooms/${rid}/${k}`)))).forEach((v, i) => R[P[i]] = v); return R; }
 /* حيّة: فيها أحد، أو فتحها المعلم وينتظر، أو فُتحت الآن */
 const onAlive = R => !!(R && R.meta && (onPl(R).length || ON.db.now() < (R.meta.hold || 0) || ON.db.now() - (R.meta.at || 0) < 20000));
@@ -79,19 +94,21 @@ async function onDrop(rid, meta) {
   if (meta) for (const k of meta.k || []) await ON.db.tx(`open/${k}/${meta.type}`, v => (v == null || v === rid ? null : undefined)).catch(() => {});
   await ON.db.del('pub/' + rid).catch(() => {}); await ON.db.del('rooms/' + rid).catch(() => {});
 }
-/* فتح لعبة: مؤشّر الشعبة يُحجز ذرّياً، فلا تُفتح لعبتان من نوع واحد. إن وُجدت لعبة قائمة أُعيد رقمها */
+/* فتح لعبة: مؤشّر الشعبة يُحجز ذرّياً، فلا تُفتح لعبتان من نوع واحد. إن وُجدت لعبة قائمة أُعيد رقمها.
+   اللعبة تُكتب أولاً ثم تُحجز مؤشرات شعبها واحداً واحداً (وهي في «شامل» كثيرة): فمن وجد مؤشراً محجوزاً وجد لعبته قائمة، ولا يحسبها منتهية فيأخذ مكانها.
+   ومن سُبق إلى مؤشر تراجع عمّا حجز ومحا لعبته ودخل لعبة من سبقه */
 async function onCreate(type, keys, meta, hold) {
-  const rid = uidGen(), taken = [];
+  const rid = uidGen(), taken = [], tids = {}, day = onDay(ON.db.now()); keys.forEach(k => { tids[k.split('|')[0]] = true; });
+  const undo = async () => { for (const t of taken) await ON.db.tx(`open/${t}/${type}`, v => (v == null || v === rid ? null : undefined)); await ON.db.del('rooms/' + rid).catch(() => {}); };
+  await ON.db.set('rooms/' + rid, {meta:Object.assign({day, type, k:keys, by:ME.uid, byN:onName(), at:ON.db.now(), hold:hold ? ON.db.now() + ON.HOLD : 0}, meta), tids:keys.length ? tids : {none:true}});
   for (const k of keys) {
     const cur = await ON.db.get(`open/${k}/${type}`);
-    if (cur) { const R = await onRead(cur); if (onAlive(R)) { for (const t of taken) await ON.db.tx(`open/${t}/${type}`, v => (v == null || v === rid ? null : undefined)); return {rid:cur, old:true, R}; } await onDrop(cur, R.meta); }
+    if (cur) { const R = await onRead(cur); if (onAlive(R)) { await undo(); return {rid:cur, old:true, R}; } await onDrop(cur, R.meta); }
     const x = await ON.db.tx(`open/${k}/${type}`, v => (v == null || v === cur ? rid : undefined));
-    if (!x.ok) { for (const t of taken) await ON.db.tx(`open/${t}/${type}`, v => (v == null || v === rid ? null : undefined)); return {rid:x.val, old:true, R:await onRead(x.val)}; }
+    if (!x.ok) { await undo(); return {rid:x.val, old:true, R:await onRead(x.val)}; }
     taken.push(k);
   }
-  const tids = {}, day = onDay(ON.db.now()); keys.forEach(k => { tids[k.split('|')[0]] = true; });
   await onLogGame(rid, day, type, tids, meta).catch(e => { console.warn('log', e); });
-  await ON.db.set('rooms/' + rid, {meta:Object.assign({day, type, k:keys, by:ME.uid, byN:onName(), at:ON.db.now(), hold:hold ? ON.db.now() + ON.HOLD : 0}, meta), tids:keys.length ? tids : {none:true}});
   if (meta.priv) await ON.db.set('pub/' + rid, {g:meta.gender || '', at:ON.db.now(), n:meta.label || ''});
   return {rid};
 }
@@ -103,15 +120,21 @@ function onNeed(R) {
     const w = [['a', a], ['b', b]].filter(x => x[1] < ON.VSMIN).map(x => `${ON.VSMIN - x[1]} من ${R.meta.names[x[0]]}`);
     return {ok:!w.length, txt:'بانتظار ' + w.join(' و')};
   }
+  /* شامل: ستة لاعبين من شعبتين على الأقل */
+  if (t === 'all') {
+    const s = onTms(R).length, w = ON.MIN - n; if (play) return {ok:n >= ON.MIN && s > 1, txt:'نقص عدد اللاعبين'};
+    return {ok:w <= 0 && s > 1, txt:'بانتظار ' + (w > 0 ? (w === 1 ? 'لاعب واحد' : w === 2 ? 'لاعبَين' : w + ' لاعبين') + (s > 1 ? '' : ' من شعبتين على الأقل') : 'لاعب من شعبة أخرى')};
+  }
   if (t === 'teams' && !play && n >= ON.MIN && Math.min(a, b) < 3) return {ok:false, txt:'يُوازَن الفريقان…'};
   return {ok:n >= ON.MIN, txt:'بانتظار ' + (ON.MIN - n === 1 ? 'لاعب واحد' : ON.MIN - n === 2 ? 'لاعبَين' : (ON.MIN - n) + ' لاعبين')};
 }
-const onTeamName = (R, s) => (R.meta.type === 'vs' ? R.meta.names[s] : s === 'a' ? 'الفريق الأزرق' : 'الفريق الأحمر');
+const onTeamName = (R, s) => (R.meta.type === 'vs' || R.meta.type === 'all' ? (R.meta.names || {})[s] || '' : s === 'a' ? 'الفريق الأزرق' : 'الفريق الأحمر');
 
 /* ---------- السجل: ما يُكتب أثناء اللعب للإحصائيات ---------- */
 const onDay = t => new Date(t).toLocaleDateString('en-CA', {timeZone:'Asia/Qatar'}).replace(/-/g, '');
 async function onLogGame(rid, day, type, tids, meta) {
-  const T = Object.keys(tids), D = T.length ? await ON.db.get('dir/' + T[0]) || {} : {}, g = {type, at:ON.db.now(), by:ME.uid, byN:onName(), sch:D.school || '', cls:meta.names ? [meta.names.a, meta.names.b] : meta.cls ? [meta.cls] : [], grade:meta.grade || ''};
+  const T = Object.keys(tids), D = T.length ? await ON.db.get('dir/' + T[0]) || {} : {}, g = {type, at:ON.db.now(), by:ME.uid, byN:onName(), sch:D.school || '', cls:meta.names ? Object.values(meta.names) : meta.cls ? [meta.cls] : [], grade:meta.grade || ''};
+  if (type === 'all') g.tn = meta.names;   /* شامل: معرّف الفريق ← اسم شعبته، لتُجمع نقاط كل شعبة في السجل */
   if (onIsT()) g.byT = 1; if (meta.priv && !T.length) g.pv = 1; if (meta.ls && meta.ls.length) g.ls = meta.ls;
   await ON.db.set(`log/${day}/${rid}`, {g, tids:T.length ? tids : {none:true}}); for (const t of T) await ON.db.set(`logt/${t}/${day}/${rid}`, type);
 }
@@ -201,21 +224,28 @@ async function onJoin(rid, listen) {
   try {
     if (!(await onGate())) return; const R = await onRead(rid);
     if (!onAlive(R)) { toast('انتهت هذه اللعبة'); return onRender(); }
-    const m = R.meta; if (!onMay(m.type)) return toast('عطّل معلمك هذا النوع لك');
-    let tm = '';
+    const m = R.meta; if (!onMay(onPerm(m.type))) return toast('عطّل معلمك هذا النوع لك');
+    let tm = '', sq = '';   /* sq: مكانه المحجوز في شعبته («شامل») */
     if (!listen && m.type === 'vs') { const i = m.k.findIndex(k => (onIsT() ? k.startsWith(TD.view + '|') : k === onKey(ME.teacherId, ME.cls)));
       if (i < 0 && !onIsT()) return toast('هذا التحدي بين صفين آخرين');
       tm = onIsT() && m.k.every(k => k.startsWith(TD.view + '|')) ? (onSide(R, 'a').length <= onSide(R, 'b').length ? 'a' : 'b') : i ? 'b' : 'a'; }
     /* الفريقان: إلى الأقل عدداً، فإن تساويا فإلى الأقل نقاطاً */
     if (!listen && m.type === 'teams') { const a = onSide(R, 'a').length, b = onSide(R, 'b').length, s = {a:0, b:0}; Object.values((R.st && R.st.z && R.st.z.sc) || {}).forEach(v => { if (v.tm) s[v.tm] += +v.c || 0; }); tm = a !== b ? (a < b ? 'a' : 'b') : (+s.a || 0) <= (+s.b || 0) ? 'a' : 'b'; }
-    /* المقعد: يُحجز ذرّياً، فلا يزيد العدد على 30 (أو 15 لكل صف في تحدي الصفوف) */
+    /* شامل: الطالب في فريق شعبته (والمعلم في أقل شعبه لاعبين). ومكانه في شعبته يُحجز ذرّياً قبل مقعده، فلا يزيد لاعبو الشعبة على 10 */
+    if (!listen && m.type === 'all') {
+      const T = m.t || [], mine = [...new Set((m.k || []).map((k, i) => ((onIsT() ? k.startsWith(TD.view + '|') : k === onKey(ME.teacherId, ME.cls)) ? T[i] : '')).filter(Boolean))].sort((x, y) => onSide(R, x).length - onSide(R, y).length);
+      if (!mine.length) return toast('هذا التحدي لشعب أخرى');
+      for (const t of mine) { for (let i = 0; i < ON.ALLMAX && !sq; i++) if ((await ON.db.tx(`rooms/${rid}/seats/q${t}_${i}`, v => (v == null ? ME.uid : undefined))).ok) sq = `q${t}_${i}`; if (sq) { tm = t; break; } }
+      if (!sq) return toast(`اكتمل عدد شعبتك: ${ON.ALLMAX} طلاب. ادخل حين يخرج أحدهم`, 5000);
+    }
+    /* المقعد: يُحجز ذرّياً، فلا يزيد العدد على 30 (أو 15 لكل صف في «صفان») */
     let seat = -1;
     if (!listen) { const [from, to] = m.type === 'vs' ? (tm === 'a' ? [0, ON.VSMAX] : [ON.VSMAX, 2 * ON.VSMAX]) : [0, ON.MAX];
       for (let i = from; i < to && seat < 0; i++) if ((await ON.db.tx(`rooms/${rid}/seats/s${i}`, v => (v == null ? ME.uid : undefined))).ok) seat = i;
-      if (seat < 0) return toast(m.type === 'vs' ? 'اكتمل عدد صفك: 15 طالباً' : 'اكتمل العدد: 30 لاعباً. ادخل حين يخرج أحدهم'); }
+      if (seat < 0) { if (sq) await ON.db.del(`rooms/${rid}/seats/${sq}`).catch(() => {}); return toast(m.type === 'vs' ? 'اكتمل عدد صفك: 15 طالباً' : 'اكتمل العدد: 30 لاعباً. ادخل حين يخرج أحدهم'); } }
     const me = {n:onName(), cls:ME.cls || '', cu:ME.cuid || '', tm, at:ON.db.now()}; if (listen) me.w = 1; if (onIsT()) me.t = 1; if (onPv()) me.pv = 1;
-    const X = ON.room = {id:rid, meta:m, me, seat, players:{}, st:R.st, picks:{}, talk:{}, off:[], disc:[], mesh:{}, look:null, pick:'', ready:false, listen:!!listen};
-    X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`));
+    const X = ON.room = {id:rid, meta:m, me, seat, sq, players:{}, st:R.st, picks:{}, talk:{}, off:[], disc:[], mesh:{}, look:null, pick:'', ready:false, listen:!!listen};
+    X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`)); if (sq) X.disc.push(ON.db.disc(`rooms/${rid}/seats/${sq}`));
     await ON.db.set(`rooms/${rid}/players/${ME.uid}`, me);
     onLogIn(X).catch(e => console.warn('log', e)); onRoomOpen(X);
   } catch (e) { console.error(e); toast('تعذّر الدخول: ' + errMsg(e)); } finally { ON.joining = false; if (!ON.room) onFull(false); }
@@ -232,7 +262,7 @@ function onRoomOpen(X) {
   L('picks', v => { X.picks = v || {}; onTaken(X); });
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
-  if (ME.role === 'student' && ME.cuid) X.off.push(ON.db.on('cfg/' + ME.teacherId, v => { if (ON.room !== X) return; ON.cfg[ME.teacherId] = v; if (!onMay(X.meta.type)) return onLeave(false, 'أوقف معلمك اللعب لك'); onFrame({k:'perm', mic:onMay('mic')}); if (!onMay('mic')) onMicOff(X); }));
+  if (ME.role === 'student' && ME.cuid) X.off.push(ON.db.on('cfg/' + ME.teacherId, v => { if (ON.room !== X) return; ON.cfg[ME.teacherId] = v; if (!onMay(onPerm(X.meta.type))) return onLeave(false, 'أوقف معلمك اللعب لك'); onFrame({k:'perm', mic:onMay('mic')}); if (!onMay('mic')) onMicOff(X); }));
   if (had) onFrInit(X, true); else onTick(X);
 }
 const onParse = s => { try { return JSON.parse(s); } catch (e) { return null; } };
@@ -252,9 +282,9 @@ function onTick(X) {
   onFrame({k:'go', on:play, txt:N.txt}); onBar(X, N, play);
 }
 function onBar(X, N, play) {
-  const m = X.meta, T = m.type !== 'solo', say = new Set(Object.values(X.talk || {}).filter(v => v && ON.db.now() - v.at < 11500).map(v => v.u)), chip = p => `<span class="ogp${p.tm ? ' ' + p.tm : ''}${p.t ? ' t' : ''}${say.has(p.u) ? ' say' : ''}">${say.has(p.u) ? '🎙️ ' : ''}${esc(p.n)}</span>`;
-  const list = T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(X, s))} (${onSide(X, s).length})</b>${onSide(X, s).map(chip).join('')}</div>`).join('') : `<div class="ogt">${onCars(X).map(chip).join('')}</div>`;
-  $('#ogTitle').textContent = m.type === 'vs' ? `⚔️ ${m.names.a} × ${m.names.b}` : '🎮 ' + ON_KINDS[m.type];
+  const m = X.meta, T = m.type !== 'solo', say = new Set(Object.values(X.talk || {}).filter(v => v && ON.db.now() - v.at < 11500).map(v => v.u)), chip = p => onChip(X, p, say.has(p.u));
+  const list = T ? onTms(X).map(s => onTeamRow(X, s, onSide(X, s).map(chip).join(''))).join('') : `<div class="ogt">${onCars(X).map(chip).join('')}</div>`;
+  $('#ogTitle').textContent = m.type === 'vs' ? `⚔️ ${m.names.a} × ${m.names.b}` : m.type === 'all' ? '🏆 تحدٍّ شامل' : '🎮 ' + ON_KINDS[m.type];
   $('#ogCount').textContent = `${onCars(X).length} / ${ON.MAX}`; $('#ogState').textContent = play ? '🟢 اللعبة جارية' : '⏳ ' + N.txt; $('#ogState').className = play ? 'go' : '';
   $('#ogList').innerHTML = onEyes(X) + list;
   $('#scrOGame').classList.toggle('playing', (play || X.listen) && !X.show); $('#ogMore').textContent = !X.show ? '👥 اللاعبون' + (!X.listen && onPl(X).some(p => p.w) ? ' · 👁 المعلم يشاهد' : '') : '▲ إخفاء'; $('#ogMore').hidden = !play && !X.listen;
@@ -270,7 +300,7 @@ async function onLeave(quiet, msg) {
   try {
     if (X.lg) { X.lgD(); ON.db.set(X.lg + '/out', ON.db.now()).catch(e => console.warn('log', e)); }
     const p = `rooms/${X.id}/`;
-    if (X.pick) await ON.db.del(p + 'picks/' + X.pick); if (X.seat >= 0) await ON.db.del(p + 'seats/s' + X.seat);
+    if (X.pick) await ON.db.del(p + 'picks/' + X.pick); if (X.seat >= 0) await ON.db.del(p + 'seats/s' + X.seat); if (X.sq) await ON.db.del(p + 'seats/' + X.sq);
     await ON.db.del('on/' + ME.uid).catch(() => {}); await ON.db.del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
     /* خرج الجميع: تنتهي اللعبة */
     const R = await onRead(X.id); if (R.meta && !onPl(R).length && !X.listen) await onDrop(X.id, R.meta);
@@ -336,7 +366,7 @@ function onQuiz(X) {
   /* يكتبها أسبقهم مقعداً، والباقون احتياط بعده */
   if (!X.due) X.due = now; const me = onCars(X).sort((a, b) => a.at - b.at || (a.u < b.u ? -1 : 1)).findIndex(p => p.u === ME.uid); if (now - X.due < (all ? 1500 : 0) + Math.min(12, Math.max(0, me)) * 250) return;
   X.zb = true; const key = z ? z.k : '', p = z && !fresh ? z.p : 0, q = onList(X, z && z.q, p), T = X.meta.type !== 'solo';
-  const n = {k:uidGen(), rd:st.rd, r:fresh ? 1 : over ? z.r + 1 : z.r, at:all ? z.at : now, len:ON.LEN, p:p + q.length, q, sc:null, team:T, names:{a:onTeamName(X, 'a'), b:onTeamName(X, 'b')}};
+  const n = {k:uidGen(), rd:st.rd, r:fresh ? 1 : over ? z.r + 1 : z.r, at:all ? z.at : now, len:ON.LEN, p:p + q.length, q, sc:null, team:T, names:X.meta.type === 'all' ? X.meta.names : {a:onTeamName(X, 'a'), b:onTeamName(X, 'b')}};
   ON.db.tx(`rooms/${X.id}/st/z`, v => { if ((v ? v.k : '') !== key && v != null) return undefined; const w = Object.assign({}, n); w.sc = all && v ? v.sc || null : null; if (over && v && v.sc) w.last = v.sc; return w; }).catch(e => console.warn('quiz', e)).then(() => { X.zb = false; X.due = 0; });
 }
 /* أسقط اللاعب لوحة: الأسبق وحده تُحسب له، ثم يُحدّث نتيجته */
@@ -375,7 +405,7 @@ function onMicOff(X) {
   ON.db.tx(`rooms/${X.id}/talk/${ch}`, v => (!v || v.u === ME.uid ? null : undefined)).catch(() => {});
 }
 function onTalk(X, t) {
-  for (const ch of ['all', 'a', 'b']) { const o = X.talk[ch], n = t[ch], say = (v, on) => { if (v.u !== ME.uid) onFrame({k:'peer', m:{u:v.u, mic:ch === 'all' ? 'all' : 'team', tm:ch === 'all' ? '' : ch, on, at:v.at, f:v.f || 0, n:v.n || (X.players[v.u] || {}).n || ''}}); };
+  for (const ch of new Set(['all', 'a', 'b', ...Object.keys(X.talk || {}), ...Object.keys(t)])) { const o = X.talk[ch], n = t[ch], say = (v, on) => { if (v.u !== ME.uid) onFrame({k:'peer', m:{u:v.u, mic:ch === 'all' ? 'all' : 'team', tm:ch === 'all' ? '' : ch, on, at:v.at, f:v.f || 0, n:v.n || (X.players[v.u] || {}).n || ''}}); };
     if (o && (!n || n.u !== o.u)) say(o, 0); if (n && (!o || n.u !== o.u || n.at !== o.at) && ON.db.now() - n.at < 11500) say(n, 1); }
   X.talk = t; onTick(X);
 }
@@ -435,16 +465,16 @@ async function openOnline(v) {
   try { await onDb(); } catch (e) { console.error(e); $('#onBody').innerHTML = '<div class="card">تعذّر الاتصال. تأكّد من الإنترنت ثم حاول مرة أخرى.</div>'; return; }
   onUnsub(); const R = () => { if (curScreen() === 'scrOnline') onRender(); };
   if (ON.priv = !ME.cuid) { onSub('pub', v => { ON.pub = v || {}; for (const r in ON.pub) onWatchRoom(r, R); R(); }); }
-  else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ['solo', 'teams', 'vs']) onWatch(k, s, R); }
+  else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ON_SLOTS) onWatch(k, s, R); }
   clearInterval(ON.iv); ON.iv = setInterval(() => { if (curScreen() === 'scrOnline') R(); else clearInterval(ON.iv); }, 5000);
 }
 function onGo(v) { ON.v = v; onRender(); if (v === 'pick') onPickList(); }
-function onlineBack() { if (ON.v === 'solo' || ON.v === 'teams') return onGo('cls'); if (ON.v === 'pick') return onGo('vs'); if (ON.v !== 'home') return onGo('home'); onUnsub(); ME.cuid ? openHome() : openPrivate(); }
+function onlineBack() { if (ON.v === 'solo' || ON.v === 'teams') return onGo('cls'); if (ON.v === 'pick') return onGo('vs'); if (ON.v === 'vs' || ON.v === 'all') return onGo('vsh'); if (ON.v !== 'home') return onGo('home'); onUnsub(); ME.cuid ? openHome() : openPrivate(); }
 const onTile = (ic, t, d, fn, off) => `<button class="ontile" ${off ? 'disabled' : ''} onclick="${fn}"><span>${ic}</span><b>${t}</b><small>${off || d}</small></button>`;
 function onCard(R, btn) {
-  const n = onCars(R).length, full = n >= ON.MAX, T = R.meta.type !== 'solo', nm = L => L.map(p => `<span class="ogp${p.tm ? ' ' + p.tm : ''}${p.t ? ' t' : ''}">${esc(p.n)}</span>`).join('');
-  return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? `⚔️ ${esc(R.meta.names.a)} × ${esc(R.meta.names.b)}` : '🎮 لعبة مفتوحة' + (R.meta.label && !ME.cuid ? ' · ' + esc(R.meta.label) : '')}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
-    <div class="oncnt">${n}<small> / ${ON.MAX}</small></div>${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${nm(onSide(R, s))}</div>`).join('') : `<div class="ogt">${nm(onCars(R))}</div>`}${onEyes(R)}
+  const n = onCars(R).length, full = n >= ON.MAX, T = R.meta.type !== 'solo', nm = L => L.map(p => onChip(R, p)).join('');
+  return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? `⚔️ ${esc(R.meta.names.a)} × ${esc(R.meta.names.b)}` : R.meta.type === 'all' ? '🏆 تحدٍّ شامل · شعب ' + esc(gradeName(R.meta.grade || '')) : '🎮 لعبة مفتوحة' + (R.meta.label && !ME.cuid ? ' · ' + esc(R.meta.label) : '')}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
+    <div class="oncnt">${n}<small> / ${ON.MAX}</small></div>${T ? onTms(R).map(s => onTeamRow(R, s, nm(onSide(R, s)))).join('') : `<div class="ogt">${nm(onCars(R))}</div>`}${onEyes(R)}
     ${full ? '<p class="note">🔒 اكتمل العدد. تستطيع الدخول حين يخرج أحد اللاعبين.</p>' : `<button class="btn big alt" onclick="onJoin(${A(R.id)})">${btn || '🚀 انضم للعبة'}</button>`}</div>`;
 }
 function onRender() {
@@ -454,13 +484,20 @@ function onRender() {
     const g = ((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين', L = Object.keys(ON.pub || {}).map(r => ON.live[r]).filter(R => onAlive(R) && (ON.pub[R.id] || {}).g === g).sort((a, b) => onCars(b).length - onCars(a).length), free = L.filter(R => onCars(R).length < ON.MAX);
     h = (L.length ? '<h3>الألعاب المفتوحة الآن</h3>' + L.map(R => onCard(R)).join('') : '<div class="card">لا توجد لعبة مفتوحة الآن. كن أول من يبدأ 🚀</div>') + (free.length ? '' : `<button class="btn big alt" onclick="onNew('solo')">➕ بدء لعبة جديدة</button>`);
   } else {
-    const k = onKey(ME.teacherId, ME.cls), off = x => (onMay(x) ? '' : '🔒 أوقفه معلمك');
+    const k = onKey(ME.teacherId, ME.cls), off = x => (onMay(x) ? '' : '🔒 أوقفه معلمك'), vsT = R => '🔥 مباراة جارية: ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b);
     if (!onMay('on')) h = '<div class="card">🔒 أوقف معلمك وضع «أونلاين» الآن.</div>';
-    else if (v === 'home') { const vs = onGet(k, 'vs'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? '🔥 مباراة جارية: ' + esc(vs.meta.names.a) + ' × ' + esc(vs.meta.names.b) : 'صفّك ضد صف آخر', "onGo('vs')", off('vs'))}</div>`; }
+    else if (v === 'home') { const vs = onGet(k, 'vs'), al = onGet(k, 'all'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? vsT(vs) : al ? '🏆 تحدٍّ شامل مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'صفّك ضد الصفوف الأخرى', "onGo('vsh')", off('vs'))}</div>`; }
     else if (v === 'cls') { t = '🏫 تحدي الصف'; const c = s => { const R = onGet(k, s); return R ? `🟢 لعبة مفتوحة: ${onCars(R).length} لاعب` : ''; }; h = `<div class="ontiles">${onTile('👤', 'فردي', c('solo') || 'كل طالب لنفسه', "onGo('solo')", off('solo'))}${onTile('👥', 'فريقان', c('teams') || 'يوزَّع اللاعبون آلياً', "onGo('teams')", off('teams'))}</div>`; }
     else if (v === 'solo' || v === 'teams') { t = (v === 'solo' ? '👤 ' : '👥 ') + ON_KINDS[v]; const R = onGet(k, v);
       h = !onMay(v) ? '<div class="card">🔒 أوقف معلمك هذا النوع.</div>' : R ? onCard(R) : `<div class="card oncard"><p>لا توجد لعبة مفتوحة. تبدأ اللعبة حين يجتمع ${ON.MIN} لاعبين${v === 'teams' ? ' (3 على 3)' : ''}.</p>${v === 'solo' ? '<label class="onck"><input type="checkbox" id="onPriv" checked> السماح لطلاب الحسابات الخاصة بالمشاركة</label>' : ''}<button class="btn big alt" onclick="onNew('${v}')">➕ لعبة جديدة</button></div>`; }
-    else { t = '⚔️ تحدي الصفوف'; const R = onGet(k, 'vs');
+    /* تحدي الصفوف: «صفان» (صف ضد صف) و«شامل» (كل شعب الصف الدراسي) */
+    else if (v === 'vsh') { t = '⚔️ تحدي الصفوف'; const vs = onGet(k, 'vs'), al = onGet(k, 'all');
+      h = !onMay('vs') ? '<div class="card">🔒 أوقف معلمك هذا النوع.</div>' : `<div class="ontiles">${onTile('⚔️', 'صفان', vs ? vsT(vs) : 'صفّك ضد صف واحد تختاره', "onGo('vs')")}${onTile('🏆', 'شامل', al ? '🟢 تحدٍّ مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'كل شعب صفّك الدراسي معاً', "onGo('all')")}</div>`; }
+    else if (v === 'all') { t = '🏆 شامل'; const R = onGet(k, 'all');
+      if (!onMay('vs')) h = '<div class="card">🔒 أوقف معلمك هذا النوع.</div>';
+      else if (R) { const s = (R.meta.t || [])[(R.meta.k || []).indexOf(k)]; h = onCard(R, '🏆 انضم للتحدي') + (s && onSide(R, s).length >= ON.ALLMAX ? `<p class="note">اكتمل عدد شعبتك (${ON.ALLMAX}).</p>` : ''); }
+      else h = `<div class="card oncard"><p>تحدٍّ واحد يدخله طلاب كل شعب صفّك الدراسي في مدرستك. لكل شعبة نقاطها، والفوز للشعبة الأكثر نقاطاً.</p><p>تبدأ اللعبة حين يجتمع ${ON.MIN} لاعبين من شعبتين على الأقل، ويلعب من كل شعبة ${ON.ALLMAX} طلاب على الأكثر.</p><button class="btn big alt" onclick="onAllNew()">🏆 فتح تحدٍّ شامل</button></div>`; }
+    else { t = '⚔️ صفان'; const R = onGet(k, 'vs');
       if (!onMay('vs')) h = '<div class="card">🔒 أوقف معلمك هذا النوع.</div>';
       else if (R) { const i = R.meta.k.indexOf(k), s = i ? 'b' : 'a'; h = onCard(R, i && !onSide(R, 'b').length ? '🔥 قبول التحدي' : '⚔️ انضم للمباراة') + (onSide(R, s).length >= ON.VSMAX ? '<p class="note">اكتمل عدد صفك (15).</p>' : ''); }
       else if (v === 'pick') h = '<h3>تتحدى من؟</h3><div id="onPick"><p>⏳…</p></div>';
@@ -515,20 +552,49 @@ async function onChallenge(k, c) {
     ON.v = 'vs'; await onJoin(x.rid);
   } catch (e) { console.error(e); toast('تعذّر: ' + errMsg(e)); } finally { ON.busy = false; }
 }
-/* الصفحة الرئيسية للطالب: زر «أونلاين»، و«الصف … يتحداك!!!» */
+/* ---- شامل ---- */
+/* مجموعة الشعب: شعب الصف الدراسي نفسه في المدرسة نفسها، عند معلم الطالب وعند غيره (كما في «تتحدى من؟»). الشعبة الواحدة فريق واحد ولو سجّلها معلمان.
+   L شعبها [{tid, c اسمها, k مؤشرها, tm فريقها}] مرتبة بالمؤشر (ليحجزها كل من يفتح بالترتيب نفسه) · names {فريق: اسم الشعبة} */
+async function onGroup(tid, cls) {
+  const D = await ON.db.get('dir') || {}, my = D[tid] || {}, g = gradeOf(cls), M = new Map([[onKey(tid, cls), {tid, c:cls}]]);
+  for (const t in D) { const d = D[t] || {}; if (t !== tid && (!my.school || onSchool(d.school) !== onSchool(my.school) || d.gender !== my.gender)) continue;
+    for (const c of Object.values(d.cls || {})) if (gradeOf(c) === g && !M.has(onKey(t, c))) M.set(onKey(t, c), {tid:t, c}); }
+  const nm = c => String(c).replace(/\s+/g, ''), L = [...M.entries()].map(([k, x]) => Object.assign({k}, x)).sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+  const N = [...new Set(L.map(x => nm(x.c)))].sort((a, b) => a.localeCompare(b, 'ar', {numeric:true})), names = {};
+  L.forEach(x => { x.tm = onTmId(N.indexOf(nm(x.c))); if (!names[x.tm]) names[x.tm] = x.c; });
+  return {L, names, grade:g, school:my.school || ''};
+}
+/* دروس «شامل»: المشتركة بين شعب المجموعة مما أظهره معلموها وفيه أسئلة. والشعبة التي لم يُظهَر لها درس فيه أسئلة لا تُحسب */
+async function onLsAll(L) {
+  if (!CAT.length) await loadCatalog(); const S = {}, has = id => ((CAT.find(l => l.id === id) || {}).bankCount || 0) > 0; let out = null;
+  for (const t of new Set(L.map(x => x.tid))) S[t] = (await (ME.capi || API).get('tshow', t).catch(() => null) || {}).lessons || {};
+  for (const x of L) { const a = Object.keys(S[x.tid]).filter(id => (S[x.tid][id] || []).includes(x.c) && has(id)); if (a.length) out = out ? out.filter(id => a.includes(id)) : a; }
+  return out || [];
+}
+async function onAllNew() {
+  if (ON.busy) return; ON.busy = true;
+  try { if (!(await onGate())) return; toast('⏳ جارٍ فتح التحدي…', 4000); const G = await onGroup(ME.teacherId, ME.cls);
+    if (Object.keys(G.names).length < 2) return toast('لا توجد شعب أخرى من صفّك الدراسي في مدرستك الآن', 5000);
+    const ls = await onLsAll(G.L); if (!ls.length) return toast('لا توجد دروس مشتركة فيها أسئلة بين شعب صفّك الدراسي الآن', 5000);
+    const x = await onCreate('all', G.L.map(v => v.k), {names:G.names, t:G.L.map(v => v.tm), grade:G.grade, sch:G.school, ls});
+    ON.v = 'all'; await onJoin(x.rid);
+  } catch (e) { console.error(e); toast('تعذّر فتح التحدي: ' + errMsg(e)); } finally { ON.busy = false; }
+}
+/* الصفحة الرئيسية للطالب: زر «أونلاين»، و«الصف … يتحداك!!!»، ولافتة التحدي الشامل المفتوح لشعب صفّه الدراسي */
 async function onHome() {
   const B = $('#onHome'); if (!B) return; B.innerHTML = ''; try { await onDb(); } catch (e) { return; }
-  (ON.hs || []).forEach(f => f()); ON.hs = []; let cfg, R = null, rs = [];
+  (ON.hs || []).forEach(f => f()); ON.hs = []; let cfg; const W = {vs:{R:null, rs:[]}, all:{R:null, rs:[]}};
   const draw = () => {
     if (!onAllow(cfg, ME.cuid, 'on')) { B.innerHTML = ''; return; } ON.cfg[ME.teacherId] = cfg;
-    const k = onKey(ME.teacherId, ME.cls), vs = onAlive(R) && onAllow(cfg, ME.cuid, 'vs') ? R : null, hit = vs && vs.meta.k.indexOf(k) === 1;
+    const k = onKey(ME.teacherId, ME.cls), may = onAllow(cfg, ME.cuid, 'vs'), vs = may && onAlive(W.vs.R) ? W.vs.R : null, al = may && onAlive(W.all.R) ? W.all.R : null, hit = vs && vs.meta.k.indexOf(k) === 1;
     B.innerHTML = (vs ? `<button class="onhit${hit ? '' : ' own'}" onclick="onHitGo(${A(vs.id)})"><span class="z">⚔️</span><b>${hit ? `الصف ${esc(vs.meta.names.a)} يتحداك!!!` : `مباراة صفّك مع ${esc(vs.meta.names.b)} جارية!`}</b><span class="g">${hit && !onSide(vs, 'b').length ? '🔥 اقبل التحدي' : '⚔️ ادخل المباراة'}</span></button>` : '') +
+      (al ? `<button class="onhit all" onclick="onHitGo(${A(al.id)},'all')"><span class="z">🏆</span><b>تحدٍّ شامل بين شعب ${esc(gradeName(al.meta.grade || gradeOf(ME.cls)))} ${al.st && al.st.play ? 'جارٍ الآن' : 'مفتوح الآن'}!</b><span class="g">🏆 ادخل التحدي</span></button>` : '') +
       `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>تسابق مع زملائك بالسيارات في أسئلة دروسك</small></button>`;
   };
   ON.hs.push(ON.db.on('cfg/' + ME.teacherId, v => { cfg = v; draw(); }));
-  ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/vs`, rid => { rs.forEach(f => f()); rs = []; R = rid ? {id:rid} : null; draw(); if (rid) { const X = R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); rs.push(f); ON.hs.push(f); } } }));
+  for (const s of ['vs', 'all']) ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/${s}`, rid => { const w = W[s]; w.rs.forEach(f => f()); w.rs = []; w.R = rid ? {id:rid} : null; draw(); if (rid) { const X = w.R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); w.rs.push(f); ON.hs.push(f); } } }));
 }
-async function onHitGo(rid) { await openOnline('vs'); onJoin(rid); }
+async function onHitGo(rid, v) { await openOnline(v || 'vs'); onJoin(rid); }
 function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? '' : `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>العب بالسيارات مع طلاب آخرين</small></button>`; }
 
 /* ================= صفحة المعلم ================= */
@@ -536,7 +602,7 @@ async function onTeacher() {
   const B = $('#onT'); B.innerHTML = '<p>⏳ جارٍ التحميل…</p>';
   try { await onDb(); } catch (e) { console.error(e); B.innerHTML = '<p>تعذّر الاتصال.</p>'; return; }
   onUnsub(); ON.sel.clear(); ON.lgB = ''; ON.LG = null; if (ON.ptsT !== TD.view) { ON.pts = null; ON.ptsT = TD.view; } const R = () => { if (!$('#tv-online').hidden) onTRender(); };
-  onSub('cfg/' + TD.view, v => { ON.cfg[TD.view] = v; R(); }); for (const c of myClasses()) for (const s of ['solo', 'teams', 'vs']) onWatch(onKey(TD.view, c), s, R);
+  onSub('cfg/' + TD.view, v => { ON.cfg[TD.view] = v; R(); }); for (const c of myClasses()) for (const s of ON_SLOTS) onWatch(onKey(TD.view, c), s, R);
   if (isAdmin()) { onSub('on', v => { ON.now = Object.keys(v || {}).length; R(); }); onSub('lim/max', v => { ON.lim = +v > 0 ? +v : ON.CAP; R(); }); }
   onTRender(true);
 }
@@ -554,9 +620,9 @@ function onTRender(force) {
 }
 function onTGames() {
   const C = myClasses(), opt = C.map(c => `<option>${esc(c)}</option>`).join(''), seen = new Set(), L = [];
-  for (const c of C) for (const s of ['solo', 'teams', 'vs']) { const R = onGet(onKey(TD.view, c), s); if (R && !seen.has(R.id)) { seen.add(R.id); L.push([c, R]); } }
-  return `<h3>الألعاب المفتوحة الآن</h3>` + (L.length ? L.map(([c, R]) => { const T = R.meta.type !== 'solo'; return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? '⚔️ ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b) : esc(c) + ' · ' + ON_KINDS[R.meta.type]}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
-      ${T ? ['a', 'b'].map(s => `<div class="ogt ${s}"><b>${esc(onTeamName(R, s))} (${onSide(R, s).length})</b>${onSide(R, s).map(p => `<span class="ogp ${s}">${esc(p.n)}</span>`).join('')}</div>`).join('') : `<div class="ogt"><b>${onCars(R).length} / ${ON.MAX}</b>${onCars(R).map(p => `<span class="ogp">${esc(p.n)}</span>`).join('')}</div>`}${onEyes(R)}
+  for (const c of C) for (const s of ON_SLOTS) { const R = onGet(onKey(TD.view, c), s); if (R && !seen.has(R.id)) { seen.add(R.id); L.push([c, R]); } }
+  return `<h3>الألعاب المفتوحة الآن</h3>` + (L.length ? L.map(([c, R]) => { const T = R.meta.type !== 'solo'; return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${R.meta.type === 'vs' ? '⚔️ ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b) : R.meta.type === 'all' ? '🏆 تحدٍّ شامل · شعب ' + esc(gradeName(R.meta.grade || '')) + ` · ${onCars(R).length} / ${ON.MAX}` : esc(c) + ' · ' + ON_KINDS[R.meta.type]}</b><span class="chip ${R.st && R.st.play ? 'done' : 'wip'}">${R.st && R.st.play ? '🟢 جارية' : '⏳ ' + onNeed(R).txt}</span></div>
+      ${T ? onTms(R).map(s => onTeamRow(R, s, onSide(R, s).map(p => (R.meta.type === 'all' ? onChip(R, p) : `<span class="ogp ${s}">${esc(p.n)}</span>`)).join(''))).join('') : `<div class="ogt"><b>${onCars(R).length} / ${ON.MAX}</b>${onCars(R).map(p => `<span class="ogp">${esc(p.n)}</span>`).join('')}</div>`}${onEyes(R)}
       <div class="row" style="margin-top:8px"><button class="btn alt" onclick="onJoin(${A(R.id)})">🚗 شارك في اللعبة</button><button class="btn ghost" onclick="onJoin(${A(R.id)},true)">👁 شاهد واستمع</button><button class="btn red" onclick="onCancel(${A(R.id)},this)">✕ إلغاء اللعبة</button></div></div>`; }).join('') : '<p>لا توجد لعبة مفتوحة في شعبك.</p>') +
     `<div class="card"><h3 style="margin-top:0">➕ فتح لعبة جديدة</h3><div class="row"><select id="otCls" style="width:auto">${opt}</select><button class="btn" onclick="onTNew('solo')">👤 فردي</button><button class="btn" onclick="onTNew('teams')">👥 فريقان</button></div><label class="onck"><input type="checkbox" id="otPriv" ${ON.otP === false ? '' : 'checked'} onchange="ON.otP=this.checked"> السماح لطلاب الحسابات الخاصة بالمشاركة (للفردي فقط)</label></div>
     <div class="card"><h3 style="margin-top:0">⚔️ إنشاء تحدٍّ بين صفين</h3>${C.length < 2 ? '<p>تحتاج شعبتين على الأقل.</p>' : `<div class="row"><select id="otA" style="width:auto">${opt}</select><b>ضد</b><select id="otB" style="width:auto">${C.map((c, i) => `<option ${i === 1 ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><button class="btn alt" onclick="onTVs()">⚔️ إنشاء تحدي</button></div>`}</div>`;
@@ -605,7 +671,8 @@ const onNum = (n, one, two, few, many) => (n === 1 ? one : n === 2 ? two : n + '
 const onDur = ms => { const m = Math.round(ms / 60000), h = Math.floor(m / 60), r = m % 60; if (ms <= 0) return '—'; if (m < 1) return 'أقل من دقيقة'; const M = onNum(r, 'دقيقة', 'دقيقتان', 'دقائق', 'دقيقة'); return h ? onNum(h, 'ساعة', 'ساعتان', 'ساعات', 'ساعة') + (r ? ' و' + M : '') : M; };
 const onKind = g => ON_KINDS[g.type] + (g.pv ? ' (حسابات خاصة)' : '');
 const onDays = r => { const n = +r, now = ON.db.now(), D = 86400000; return n === 0 ? [now] : n === 1 ? [now - D] : Array.from({length:n}, (_, i) => now - i * D); };
-const onClsTxt = g => (g.type === 'vs' ? (g.cls || []).join(' × ') : (g.cls || []).join('، '));
+/* شامل: الشعب التي دخل منها لاعبون (لا كل شعب المجموعة) */
+const onClsTxt = g => (g.type === 'vs' ? (g.cls || []).join(' × ') : g.type === 'all' ? [...new Set((g.PL || []).map(x => (g.tn || {})[x.tm]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar', {numeric:true})).join('، ') || 'شعب ' + gradeName(g.grade || '') : (g.cls || []).join('، '));
 /* تحميل الفترة: المدير كل المنصة، والمعلم ألعاب شعبه وحدها. ثم تُحسب المدد: مدة اللعب = ما كان فيه والجولة جارية */
 async function onLogLoad() {
   const adm = ON.tv === 'stat', tid = TD.view, r = ON.rng || '0', id = [adm, tid, r].join(); ON.lgB = id; ON.LG = null; onTRender(true);
@@ -664,10 +731,12 @@ const onAnsBtn = v => ((v.c || 0) + (v.w || 0) ? `<button class="btn sm" onclick
 function onTLogView(L, chips) {
   const v = ON.lv || 'g', C = [...new Set(L.flatMap(g => g.PL.filter(x => x.tid === TD.view).map(x => x.cls)))].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ar', {numeric:true})), f = C.includes(ON.lc) ? ON.lc : '';
   const bar = chips([['g', '🎮 الألعاب'], ['s', '👥 الطلاب']], v, 'onLv') + (C.length > 1 ? `<div class="gchips"><button class="gchip${f ? '' : ' on'}" onclick="ON.lc='';onTRender(true)">كل الشعب</button>${C.map(c => `<button class="gchip${c === f ? ' on' : ''}" onclick="ON.lc=${A(c)};onTRender(true)">${esc(c)}</button>`).join('')}</div>` : '');
-  if (v === 'g') { const G = L.filter(g => !f || (g.cls || []).includes(f)); if (!G.length) return bar + '<p>لا توجد ألعاب مسجَّلة في هذه الفترة.</p>';
-    return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', nm = {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + (x.c || 0), 0);
-      return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : ''}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ` · <span class="ogp a">${esc(nm.a)}: ${pts('a')}</span> <span class="ogp b">${esc(nm.b)}: ${pts('b')}</span>` : ''}</p>
-        ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
+  /* «شامل» يظهر في سجل المعلم إذا دخله أحد من شعبه (مؤشره يُكتب لكل معلمي المجموعة عند فتحه) */
+  if (v === 'g') { const G = L.filter(g => (g.type === 'all' ? g.PL.some(x => x.tid === TD.view && (!f || x.cls === f)) : !f || (g.cls || []).includes(f))); if (!G.length) return bar + '<p>لا توجد ألعاب مسجَّلة في هذه الفترة.</p>';
+    return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', al = g.type === 'all', nm = al ? g.tn || {} : {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + (x.c || 0), 0);
+      const tms = al ? [...new Set(g.PL.map(x => x.tm).filter(Boolean))].sort((x, y) => pts(y) - pts(x) || onTmI(x) - onTmI(y)) : ['a', 'b'], win = al && !g.live && tms.length > 1 && pts(tms[0]) > pts(tms[1]) ? tms[0] : '';
+      return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : al ? '🏆 ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : ''}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ' · ' + tms.map(t => `<span class="ogp ${al ? 'tc' : t}"${al ? ` style="--tc:${onCol(t)}"` : ''}>${t === win ? '🏆 ' : ''}${esc(nm[t] || '')}: ${pts(t)}</span>`).join(' ') : ''}</p>
+        ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T && !al ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T && !al ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
   const M = {}; L.forEach(g => g.PL.forEach(x => { if (x.t || x.tid !== TD.view || (f && x.cls !== f)) return; const m = M[x.u] = M[x.u] || {u:x.u, n:x.n, cls:x.cls, S:[], G:new Set(), play:0, c:0, w:0, last:0}; m.S.push(x); m.G.add(g.id); m.play += x.play; m.c += x.c || 0; m.w += x.w || 0; m.last = Math.max(m.last, x.in); }));
   const R = Object.values(M).sort((a, b) => b.c - a.c || b.play - a.play), one = ON.lu && M[ON.lu];
   if (one) return bar + `<h3>${esc(one.n)} · ${esc(one.cls)}</h3><button class="btn sm ghost" onclick="ON.lu='';onTRender(true)">↩ كل الطلاب</button>` + onTbl(['نوع اللعبة', 'دخل', 'خرج', 'مدة اللعب', '✅', '❌', 'الإجابات'], one.S.sort((a, b) => b.in - a.in).map(x => [esc(onKind(x.g)), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', x.c || 0, x.w || 0, onAnsBtn(x)]));

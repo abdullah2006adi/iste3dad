@@ -30,6 +30,10 @@
 .onbulk{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.onb2{display:inline-flex;gap:6px;align-items:center}
 .ogbar .btn.red{background:#dc2626;color:#fff;border-color:#dc2626}.ogbar .btn.ghost{background:rgba(148,163,184,.25);color:#fff;border-color:transparent}
 .ogp.say{background:#16a34a!important;color:#fff}
+/* «شامل»: لكل شعبة لونها. المتغير tc ثلاثية اللون (أحمر، أخضر، أزرق) */
+.ogp.tc{background:rgba(var(--tc),.2)}.ogbar .ogp.tc{background:rgba(var(--tc),.6)}
+.ogt.tc>b::before{content:'';display:inline-block;width:.7em;height:.7em;border-radius:50%;background:rgb(var(--tc));margin-inline-end:6px;box-shadow:0 0 0 1.5px rgba(255,255,255,.55)}
+.onhit.all{background:linear-gradient(120deg,#713f12,#b45309 55%,#ca8a04);animation:none}.onhit.all .g{color:#92400e}
 @media(max-width:700px),(max-height:540px){.ogbar{font-size:16px;padding:3px 10px}.ogbar .ogrow{gap:8px}.ogbar .ogp{font-size:15px;white-space:nowrap}#scrOGame:not(.playing) .ogt{flex-wrap:nowrap;overflow-x:auto;margin:3px 0;scrollbar-width:none}.ogt>b{white-space:nowrap}}
 .onls{max-height:46vh;overflow:auto;margin:8px 0;text-align:start}.onls .onck{margin:6px 0}
 .onboxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0}.onbox{border:1.5px solid var(--line);border-radius:16px;padding:10px;text-align:center;background:var(--surface)}.onbox b{display:block;font-size:26px;line-height:1.35}.onbox small{color:var(--muted);font-size:16px}
