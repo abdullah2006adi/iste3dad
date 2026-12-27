@@ -1835,6 +1835,7 @@ html:not(.appmode) .reloadbtn{display:none!important}
         catch (e) { const c = String(e && e.code || ''); if (/popup-blocked|operation-not-supported|web-storage-unsupported/.test(c)) return AU.signInWithRedirect(auth, pr); throw e; }
       },
       logout: () => AU.signOut(auth),
+      token: () => auth.currentUser.getIdToken(),   /* رمز الدخول، للخادم الوسيط في الأونلاين (البند 42) */
       signup: async (e, p) => { const c = await AU.createUserWithEmailAndPassword(auth, e, p); try { await AU.sendEmailVerification(c.user); } catch (er) { console.error(er); } return user(c.user); },
       resendVerify: () => AU.sendEmailVerification(auth.currentUser),
       reloadUser: async () => { const u = auth.currentUser; if (!u) return null; await u.reload(); if (u.emailVerified) await u.getIdToken(true); return user(auth.currentUser); },
@@ -6842,6 +6843,6 @@ module.exports = QRRSBlock;
 };
 var Q=R("index"),E=R("QRErrorCorrectLevel");return function(t){var q=new Q(-1,E.M);q.addData(t);q.make();return q;};})();
 </script>
-<script src="online.js?v=12"></script>
+<script src="online.js?v=13"></script>
 </body>
 </html>

@@ -36,7 +36,10 @@ async function onDb() {
 }
 async function onRealDb() {
   const B = 'https://www.gstatic.com/firebasejs/10.12.2/', A = await import(B + 'firebase-app.js'), D = await import(B + 'firebase-database.js');
-  const db = D.getDatabase(A.getApp(), ON.URL), r = p => D.ref(db, 'online/' + p); let off = 0;
+  return onDbWrap(D, D.getDatabase(A.getApp(), ON.URL));
+}
+function onDbWrap(D, db) {
+  const r = p => D.ref(db, 'online/' + p); let off = 0;
   D.onValue(D.ref(db, '.info/serverTimeOffset'), s => { off = s.val() || 0; });
   return {
     now:() => Date.now() + off, stamp:D.serverTimestamp(),
@@ -45,6 +48,9 @@ async function onRealDb() {
     /* تغيير ذرّي: fn تُعيد القيمة الجديدة، أو undefined للإلغاء. قد تُستدعى أولاً بقيمة null قبل وصول القيمة الحقيقية، فلا تُلغِ عند null ما تريد حذفه */
     tx:async (p, fn) => { const x = await D.runTransaction(r(p), fn, {applyLocally:false}); return {ok:x.committed, val:x.snapshot.val()}; },
     disc:p => { const d = D.onDisconnect(r(p)); d.remove(); return () => d.cancel(); },
+    /* حال الاتصال بالقاعدة (البند 44) · ping هل يردّ الخادم الآن؟ · kick يترك الاتصال القديم ويفتح جديداً */
+    conn:cb => D.onValue(D.ref(db, '.info/connected'), s => cb(!!s.val())),
+    ping:ms => Promise.race([D.get(r('lim/max')).then(() => true, () => false), new Promise(ok => setTimeout(() => ok(false), ms))]), kick:() => { D.goOffline(db); D.goOnline(db); },
     discAt:p => { const d = D.onDisconnect(r(p)); d.set(D.serverTimestamp()).catch(() => {}); return () => d.cancel(); }
   };
 }
@@ -62,7 +68,7 @@ async function onDemoDb() {
   return {now:() => Date.now(), get stamp() { return Date.now(); }, get:async p => at(read(), p), set, del:p => set(p, null),
     on:(p, cb) => { const x = {p, cb, j:undefined}; L.add(x); setTimeout(() => { if (L.has(x) && x.j === undefined) { const v = at(read(), p); x.j = JSON.stringify(v); cb(v); } }, 0); return () => L.delete(x); },
     tx:(p, fn) => lock(() => { const t = read(), n = fn(at(t, p)); if (n === undefined) return {ok:false, val:at(t, p)}; put(t, p, n); LS.set(K, t); return {ok:true, val:n}; }).then(x => { say(); return x; }),
-    disc:p => { D.add(p); return () => D.delete(p); }, discAt:p => { DA.add(p); return () => DA.delete(p); }};
+    disc:p => { D.add(p); return () => D.delete(p); }, discAt:p => { DA.add(p); return () => DA.delete(p); }, conn:cb => { setTimeout(() => cb(true), 0); return () => {}; }};
 }
 const onSub = (p, cb) => { const off = ON.db.on(p, cb); ON.subs.push(off); return off; };
 function onUnsub() { ON.subs.forEach(f => f()); ON.subs = []; ON.live = {}; ON.open = {}; }
@@ -255,10 +261,16 @@ function onRoomOpen(X) {
   showScreen('scrOGame');
   const had = onFrOpen();   /* اللعبة باقية في الإطار من لعبة سابقة: لا تحميل، وتُبلَّغ باللعبة الجديدة في آخر هذه الدالة */
   let seen = false;
+  X.rl = {ws:null, on:false, i:-1, I:new Map(), U:[], T:new Map(), G:new Map(), S:new Map(), A:new Map(), R:[], n:0, next:0, rx:0}; X.off.push(ON.db.on('relay', v => { if (ON.room !== X) return; X.rc = v; onRlay(X); }));
   L('meta', v => { if (v) seen = true; else if (seen) onLeave(true, 'أُلغيت اللعبة'); });
-  L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } } else if (X.in) return onLeave(true, 'خرجتَ من اللعبة'); onBalance(X); onTick(X); onMesh(X); if (X.listen) onWho(X); });
+  L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } }
+    /* سجلي حُذف وأنا في لعبتي: انقطع اتصالي فنُفّذ ما سُجّل للانقطاع (الآن أو متأخراً بعد عودتي) — أرجع إلى مكاني بدل الخروج (البند 44) */
+    else if (X.in) { const now = Date.now(); X.rj = (X.rj || []).filter(t => now - t < 60000); if (X.rj.length >= 8) return onLeave(true, 'خرجتَ من اللعبة'); X.rj.push(now); X.gone = true; onHold(X); }
+    for (const u in X.players) if (!X.rl.S.has(u)) X.rl.S.set(u, Date.now()); for (const u of X.rl.S.keys()) if (!X.players[u]) X.rl.S.delete(u);
+    onBalance(X); onTick(X); onRlay(X); onMesh(X); if (X.listen) onWho(X); });
+  X.conn = true; if (ON.db.conn) X.off.push(ON.db.conn(up => { if (ON.room !== X || up === X.conn) return; X.conn = up; if (up) { X.onAt = Date.now(); onBack(X); } else { X.offAt = Date.now(); onFrame({k:'net', on:false}); } }));
   L('st', v => { X.st = v; onTick(X); onQuiz(X); });
-  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) { onQuiz(X); onCheck(X); } else clearInterval(X.qi); }, 700);
+  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) { onQuiz(X); onRlay(X); onCheck(X); } else clearInterval(X.qi); }, 700);
   L('picks', v => { X.picks = v || {}; onTaken(X); });
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
@@ -295,14 +307,14 @@ function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room)
 async function onLeave(quiet, msg) {
   onFull(false); if (ON.wkq && ON.wkq.q > 0) onWkPut();
   const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv); clearInterval(X.qi);
-  Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); });
+  Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); }); onRlEnd(X);
   onFrPark(); if (msg) toast(msg, 4000);
   onIsT() ? showScreen('scrTeacher') : ON.back === 'scrHome' || ON.back === 'scrPriv' || !ON.back ? showScreen('scrOnline') : showScreen(ON.back);
   try {
     if (X.lg) { X.lgD(); ON.db.set(X.lg + '/out', ON.db.now()).catch(e => console.warn('log', e)); }
-    const p = `rooms/${X.id}/`;
-    if (X.pick) await ON.db.del(p + 'picks/' + X.pick); if (X.seat >= 0) await ON.db.del(p + 'seats/s' + X.seat); if (X.sq) await ON.db.del(p + 'seats/' + X.sq);
-    await ON.db.del('on/' + ME.uid).catch(() => {}); await ON.db.del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
+    const p = `rooms/${X.id}/`, del = q => ON.db.del(q).catch(() => {});   /* ما لم يعد له (حذفه الخادم عند انقطاعه مثلاً) ترفض القاعدة حذفه: لا يوقف ذلك بقية الخروج */
+    if (X.pick) await del(p + 'picks/' + X.pick); if (X.seat >= 0) await del(p + 'seats/s' + X.seat); if (X.sq) await del(p + 'seats/' + X.sq);
+    await del('on/' + ME.uid); await del(p + 'players/' + ME.uid); X.disc.forEach(f => f && f());
     /* خرج الجميع: تنتهي اللعبة */
     const R = await onRead(X.id); if (R.meta && !onPl(R).length && !X.listen) await onDrop(X.id, R.meta);
   } catch (e) { console.warn(e); }
@@ -327,8 +339,9 @@ addEventListener('message', async e => {
     if (d.m.pick) onPick(X, d.m);
     /* تخفيف الرسائل: مع التقرير الكامل m قد تعطي اللعبة تقريراً مختصراً b (35 بايتاً بدل نحو 200) وقائمتين: bin من يأخذ المختصر بدل الكامل،
        وhold من لا يُرسل إليه شيء هذه المرة (زميل بعيد يكفيه تقرير كامل في الثانية). الباقون يأخذون الكامل كما كان. وvp موضع نظر المعلم المشاهد يُرسل كالتقرير */
-    if (d.m.s || d.m.vp) { const P = onPl(X).filter(p => p.u !== ME.uid), to = [], ok = [], bin = d.b && d.bin && d.bin.length ? new Set(d.bin) : null, hold = d.hold && d.hold.length ? new Set(d.hold) : null; let j = null;
-      for (const p of P) { if (hold && hold.has(p.u)) continue; const c = X.mesh[p.u]; if (onOpen(c)) { ok.push(p.u); try { if (bin && bin.has(p.u)) c.dc.send(d.b); else c.dc.send(j || (j = JSON.stringify(d.m))); } catch (er) {} } else to.push(p.u); }
+    if (d.m.s || d.m.vp) { const P = onPl(X).filter(p => p.u !== ME.uid), to = [], ok = [], bin = d.b && d.bin && d.bin.length ? new Set(d.bin) : null, hold = d.hold && d.hold.length ? new Set(d.hold) : null; let j = null; const mb = [0, 0], mj = [0, 0];
+      for (const p of P) { if (hold && hold.has(p.u)) continue; if (onVia(X, p.u)) { onBit(bin && bin.has(p.u) ? mb : mj, X.rl.I.get(p.u)); continue; } const c = X.mesh[p.u]; if (onOpen(c)) { ok.push(p.u); try { if (bin && bin.has(p.u)) c.dc.send(d.b); else c.dc.send(j || (j = JSON.stringify(d.m))); } catch (er) {} } else to.push(p.u); }
+      if (mb[0] || mb[1]) onRlSend(X, 1, mb, new Uint8Array(d.b)); if (mj[0] || mj[1]) onRlSend(X, 2, mj, new TextEncoder().encode(j || (j = JSON.stringify(d.m))));   /* الخادم الوسيط (البند 42) */
       /* زميل لم نتصل به: يوصله زميل ثالث متصل بنا نحن الاثنين. من اعتذر (nofw) نجرّب غيره. والمختصر يُمرَّر نصاً (b64) */
       if (to.length && ok.length && to.length <= ok.length && (X.fn = (X.fn || 0) + 1) % 2) for (const u of to) { const no = (X.nofw = X.nofw || {})[u] || {}, h = ok.find(k => !(no[k] > Date.now())); if (h) try { X.mesh[h].dc.send(JSON.stringify({fw:u, m:bin && bin.has(u) ? {u:ME.uid, b64:btoa(String.fromCharCode(...new Uint8Array(d.b)))} : d.m})); } catch (er) {} } }
   }
@@ -400,6 +413,7 @@ function onQuiz(X) {
 }
 /* أسقط اللاعب لوحة: الأسبق وحده تُحسب له، ثم يُحدّث نتيجته */
 async function onAns(X, d) {
+  if (!(await onSteady(X))) return;
   const z = X.st && X.st.z, q = z && z.k === d.key && z.q[d.i]; if (!q || X.listen || ON.db.now() >= z.at + z.len) return;
   const p = `rooms/${X.id}/st/z/`, ok = d.o === q.a, w = {u:ME.uid, n:X.me.n, tm:X.me.tm || ''};
   const r = await ON.db.tx(p + (ok ? `q/${d.i}/d` : `q/${d.i}/x/o${d.o}`), v => (v == null ? w : undefined)); if (!r.ok) return;
@@ -452,6 +466,7 @@ function onPieces(X, st, now) {
 }
 /* بلغ اللاعب قطعة: الأسبق وحده تُحسب له، ونقاطها تُضاف إلى نقاطه في الجولة الجارية */
 async function onPiece(X, d) {
+  if (!(await onSteady(X))) return;
   const st = X.st || {}, pc = st.pc, z = st.z, it = pc && pc.k === d.key && pc.L && pc.L[d.i]; if (!it || X.listen || !z || ON.db.now() >= z.at + z.len) return;
   const r = await ON.db.tx(`rooms/${X.id}/st/pc/t/p${d.i | 0}`, v => (v == null ? {u:ME.uid, n:X.me.n} : undefined)); if (!r.ok) return;
   const r2 = await ON.db.tx(`rooms/${X.id}/st/z/sc/${ME.uid}`, v => onScore(v, X, 0, +it[0] || 0)); if (r2.ok) onLogPts(X, +it[0] || 0);
@@ -478,7 +493,11 @@ async function onMicOn(X, scope) {
   catch (e) { console.warn(e); toast('لم يُسمح بالمايك. اسمح به من إعدادات المتصفح ثم حاول مرة أخرى', 5000); onFrame({k:'micno'}); onMicOff(X); }
 }
 /* إلى من يذهب صوتي: زملاء الفريق (والمعلم دائماً)، أو الجميع */
-function onSend(X) { const tr = X.stream && X.stream.getAudioTracks()[0]; for (const u in X.mesh) { const c = X.mesh[u], p = X.players[u]; if (c.snd) c.snd.replaceTrack(tr && p && !p.pv && (X.mic === 'all' || p.t || p.tm === X.mic) ? tr : null).catch(() => {}); } }
+function onSend(X) {
+  const tr = X.stream && X.stream.getAudioTracks()[0], to = p => !!(tr && p && !p.pv && (X.mic === 'all' || p.t || p.tm === X.mic)), m = [0, 0];
+  for (const u in X.mesh) { const c = X.mesh[u]; const t = to(X.players[u]) && !onVia(X, u) ? tr : null; if (c.snd && c.tk !== t) { c.tk = t; c.snd.replaceTrack(t).catch(() => { c.tk = undefined; }); } }
+  if (tr && X.rl.on) for (const [u, i] of X.rl.I) if (to(X.players[u])) onBit(m, i); X.vm = m; m[0] || m[1] ? onVoxOn(X) : onVoxOff(X);   /* البند 42 */
+}
 function onMicOff(X) {
   const ch = X.mic; if (!ch) return; X.mic = ''; clearInterval(X.iv); if (X.stream) { X.stream.getTracks().forEach(t => t.stop()); X.stream = null; } onSend(X); if (X.micD) X.micD();
   ON.db.tx(`rooms/${X.id}/talk/${ch}`, v => (!v || v.u === ME.uid ? null : undefined)).catch(() => {});
@@ -495,18 +514,135 @@ const onOpen = c => !!(c && c.dc && c.dc.readyState === 'open');
 function onCheck(X) {
   if (!X.in) return; const now = Date.now(), P = onPl(X).filter(p => p.u !== ME.uid); let bad = 0, n = 0; X.lost = X.lost || {};
   for (const u in X.lost) if (!P.some(p => p.u === u)) delete X.lost[u];
-  for (const p of P) { if (onOpen(X.mesh[p.u])) { delete X.lost[p.u]; n++; continue; } const t = X.lost[p.u] = X.lost[p.u] || now; if (now - t >= ON.BLOCK) { bad++; n++; } }
-  if (document.hidden || !navigator.onLine) { X.lost = {}; return; }
+  for (const p of P) { if (onVia(X, p.u) || onOpen(X.mesh[p.u])) { delete X.lost[p.u]; n++; continue; } const t = X.lost[p.u] = X.lost[p.u] || now; if (now - t >= ON.BLOCK) { bad++; n++; } }
+  if (document.hidden || !navigator.onLine || X.conn === false || Date.now() - (X.onAt || 0) < 30000) { X.lost = {}; return; }   /* غائب عن الشاشة أو منقطع أو عائد للتوّ من انقطاع: القنوات تُبنى من جديد، فلا حكم الآن */
   if (n >= 2 && bad > n / 2) { ON.netAt = 0; onLeave(true); onSay('📡 تعذّر الاتصال بزملائك', ON_NETMSG); }
 }
+/* ---------- انقطاع الشبكة ونوم الجهاز (البند 44) ----------
+   حين ينقطع اتصال اللاعب ينفّذ الخادم ما سُجّل للانقطاع: يحذف سجله ومقعده (فيراه زملاؤه خرج). كان اللاعب عند عودة اتصاله يُخرَج من لعبته. الآن يرجع وحده:
+   onHold يثبّت وجوده (يسجّل ما يُحذف عند الانقطاع من جديد، ويحجز مقعده القديم إن بقي خالياً وإلا أول خالٍ، ويكتب سجله، ويصل سجل لعبه بما قبله)، وقنواته
+   الميتة تُبنى من جديد (onRecall). نقاطه محفوظة في حال الجولة، ومكان سيارته في لعبته التي لم تُغلق. ويُبلَّغ اللاعب في لعبته بالانقطاع والعودة (k:'net').
+   ونوم الجهاز انقطاع كذلك: عند فتحه يعود الاتصال فيجري هذا كله. إن امتلأت اللعبة أو انتهت في غيابه خرج برسالة */
+const onLive = c => !!(c && onOpen(c) && c.pc.connectionState === 'connected'), onFresh = c => !!c && Date.now() - c.t0 < 6000;   /* قناة تعمل · اتصال بدأ للتوّ (يُترك ليكتمل) */
+async function onHold(X) {
+  if (ON.room !== X) return; if (X.holding) { X.again = true; return; } X.holding = true;   /* طلبٌ ثانٍ والأول جارٍ: يُعاد بعده */
+  try {
+    const p = `rooms/${X.id}/`, own = async q => (await ON.db.get(p + q)) === ME.uid || (await ON.db.tx(p + q, v => (v == null ? ME.uid : undefined))).ok || (await ON.db.get(p + q)) === ME.uid, claim = k => own('seats/' + k);   /* لي، أو خالٍ فأحجزه */
+    if (!(await ON.db.get(p + 'meta'))) { if (ON.room === X) onLeave(true, 'انتهت اللعبة في غيابك'); return; }
+    if (X.sq && !(await claim(X.sq))) { const t = X.me.tm; X.sq = ''; for (let i = 0; i < ON.ALLMAX && !X.sq; i++) if (await claim(`q${t}_${i}`)) X.sq = `q${t}_${i}`; if (!X.sq) { if (ON.room === X) onLeave(true, 'انقطع اتصالك، واكتمل عدد شعبتك في غيابك'); return; } }
+    if (X.seat >= 0 && !(await claim('s' + X.seat))) { const [from, to] = X.meta.type === 'vs' ? (X.me.tm === 'a' ? [0, ON.VSMAX] : [ON.VSMAX, 2 * ON.VSMAX]) : [0, ON.MAX]; X.seat = -1; for (let i = from; i < to && X.seat < 0; i++) if (await claim('s' + i)) X.seat = i;
+      if (X.seat < 0) { if (X.sq) ON.db.del(p + 'seats/' + X.sq).catch(() => {}); if (ON.room === X) onLeave(true, 'انقطع اتصالك، وامتلأت اللعبة في غيابك'); return; } }
+    if (ON.room !== X) return;
+    X.disc = [ON.db.disc(p + 'players/' + ME.uid), ON.db.disc('on/' + ME.uid)]; if (X.seat >= 0) X.disc.push(ON.db.disc(p + 'seats/s' + X.seat)); if (X.sq) X.disc.push(ON.db.disc(p + 'seats/' + X.sq));
+    if (X.pick) { if (await own('picks/' + X.pick)) X.disc.push(ON.db.disc(p + 'picks/' + X.pick)); else X.pick = ''; }   /* سيارته ولونها: يُحجزان له من جديد إن لم يأخذهما غيره في غيابه */
+    ON.db.set('on/' + ME.uid, X.id).catch(() => {}); await ON.db.set(p + 'players/' + ME.uid, X.me);
+    if (ON.room !== X || !(await ON.db.get(p + 'meta'))) {   /* خرج، أو حُذفت اللعبة، والسجل يُكتب: لا يبقى له أثر */
+      for (const q of ['players/' + ME.uid, X.seat >= 0 && 'seats/s' + X.seat, X.sq && 'seats/' + X.sq, X.pick && 'picks/' + X.pick]) if (q) ON.db.del(p + q).catch(() => {});
+      X.disc.forEach(f => f && f()); if (!ON.room) ON.db.del('on/' + ME.uid).catch(() => {}); if (ON.room === X) onLeave(true, 'انتهت اللعبة في غيابك'); return; }
+    if (X.lg) { ON.db.del(X.lg + '/out').catch(() => {}); X.lgD = ON.db.discAt(X.lg + '/out'); }   /* سجل لعبه يتصل بما قبله: دخول واحد لا دخولان */
+    if (X.gone) { X.gone = false; for (const u in X.mesh) { const c = X.mesh[u]; try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); delete X.mesh[u]; } onMesh(X); }   /* زملائي أغلقوا قنواتهم معي حين رأوني خرجت: تُبنى كلها من جديد */
+  } catch (e) { console.warn('hold', e); } finally { X.holding = false; if (X.again) { X.again = false; if (ON.room === X) onHold(X); } }
+}
+/* كتابة الإجابات والقطع ترفضها القاعدة ممن ليس له سجل في اللعبة: من أجاب وهو منقطع تنتظر إجابته حتى يرجع سجله (دقيقتين على الأكثر)، ثم تُحسب إن لم يسبقه غيره */
+const onSteady = async X => { for (let i = 0; i < 480 && ON.room === X && (X.conn === false || X.holding); i++) await new Promise(ok => setTimeout(ok, 250)); return ON.room === X && X.conn !== false; };
+/* فُتح الجهاز بعد نوم أو عادت شبكته: قد يكون الاتصال القديم ميتاً ولم يُكتشف بعد (قد تمضي على اكتشافه دقيقة)، فيُسأل الخادم: إن لم يردّ في خمس ثوانٍ فُتح اتصال جديد
+   فجرى ما في onBack، وإن ردّ أُصلحت القنوات المباشرة وحدها */
+async function onWake() { const X = ON.room; if (!X || X.waking || !ON.db.ping) return; X.waking = true; X.onAt = Date.now(); try { if (await ON.db.ping(5000)) { await new Promise(ok => setTimeout(ok, 1500)); if (ON.room === X && X.conn && !X.holding) onRecall(X); } else if (ON.room === X && X.conn) ON.db.kick(); } catch (e) { console.warn('wake', e); } finally { X.waking = false; } }
+document.addEventListener('visibilitychange', () => { if (document.hidden) { ON.hidAt = Date.now(); return; } if (ON.room && ON.room.rl) ON.room.rl.rx = Date.now(); if (ON.hidAt && Date.now() - ON.hidAt > 8000) onWake(); });
+addEventListener('online', () => setTimeout(onWake, 1500));
+/* عاد الاتصال بالقاعدة: يثبَّت الوجود، وتُبنى القنوات التي ماتت في الانقطاع فوراً بدل انتظار مهلها (يتصل الأصغر معرّفاً، والآخر يطلب منه أن يتصل) */
+async function onBack(X) {
+  onFrame({k:'net', on:true}); X.lost = {}; X.rl.n = X.rl.next = 0; await onHold(X); if (ON.room !== X) return;
+  setTimeout(() => { if (ON.room === X && X.conn) onRecall(X); }, 2500);
+}
+function onRecall(X) {
+  for (const p of onPl(X)) { const u = p.u, c = X.mesh[u]; if (u === ME.uid || onLive(c) || onFresh(c) || !onNeedPc(X, u)) continue;
+    if (ME.uid < u) onCall(X, u, 0); else ON.db.set(`rooms/${X.id}/sig/${u}/${ME.uid}`, {t:'r', id:uidGen()}).catch(() => {}); }
+}
+/* ---------- الخادم الوسيط (البند 42) ----------
+   حتى 15 في اللعبة: كل لاعب متصل بكل لاعب مباشرةً كما كان. ومن 16 يصير ذلك ثقيلاً على الجوال (29 اتصالاً، ومع كل واحد قناة صوت)، فتنتقل اللعبة وحدها إلى خادم
+   وسيط في Cloudflare (مصدره relay/ في مستودع اللعبة): اتصال واحد لكل جهاز، يرسل إليه تقرير سيارته مرة فيوزعه على من يحتاجه، ومثله الصوت.
+   عنوانه في القاعدة: relay = {url, on, min} ويكتبه المدير (تبويب «تخصيص خيارات الأونلاين»). بلا عنوان أو وهو موقوف: كل شيء كما كان.
+   القرار لكل اثنين وحدهما: إن كانا كلاهما على الخادم فعبره (onVia)، وإلا فقناة مباشرة بينهما (onNeedPc). فمن انقطع عن الخادم وحده عاد مباشراً وحده، وإن تعطّل
+   الخادم أو انتهى رصيده اليومي عاد الجميع مباشرين. ولا تُغلق القنوات المباشرة إلا بعد ثبات الخادم، ولا يُترك الخادم إلا بعد أن تُفتح.
+   st/rl في حال اللعبة: دخلت اللعبة الخادم، فمن جاء بعد أن نقص العدد قليلاً دخله مع الباقين (تعود مباشرةً حين يصيرون 12). */
+const RL = {MIN:16, BACK:4, GRACE:2500, KEEP:8000, TRY:[300, 1000, 2000, 4000, 8000], REST:5 * 60000, DEAD:12000, PING:5000};
+const onVia = (X, u) => X.rl.on && X.rl.I.has(u), onBit = (m, i) => { if (i < 32) m[0] = (m[0] | (1 << i)) >>> 0; else m[1] = (m[1] | (1 << (i - 32))) >>> 0; };
+function onRlWant(X) { const c = X.rc, n = onPl(X).length, m = (c && +c.min) || RL.MIN; return !!(c && c.on === true && c.url) && Date.now() >= (ON.rlNo || 0) && (n >= m || (!!(X.st && X.st.rl) && n > m - RL.BACK)); }
+/* هل تلزم قناة مباشرة معه؟ في اللعبة الصغيرة دائماً. وفي الكبيرة: فقط إن لم يجمعنا الخادم، بعد مهلة قصيرة (قد يكون أحدنا داخلاً إليه الآن أو عائداً) */
+function onNeedPc(X, u) { const r = X.rl; if (!onRlWant(X)) return true; if (onVia(X, u)) return false; return Date.now() - Math.max(r.w0 || 0, r.G.get(u) || 0, r.S.get(u) || 0) > RL.GRACE; }
+function onRlay(X) {
+  const r = X.rl, now = Date.now(), want = onRlWant(X); if (ON.room !== X) return;
+  if (want) { if (!r.w0) r.w0 = now; r.bye = 0; if (!r.ws && now >= r.next && X.conn !== false && navigator.onLine) onRlOpen(X); }
+  else { r.w0 = 0;
+    if (r.ws) { if (!r.bye) r.bye = now; if (!r.on || now - r.bye > RL.DEAD || onPl(X).every(p => p.u === ME.uid || onOpen(X.mesh[p.u]))) onRlEnd(X); }   /* عودة إلى المباشر: تُفتح القنوات والخادم ما زال يوصل، ثم يُترك */
+    if (X.st && X.st.rl && X.rc && onPl(X).length <= ((+X.rc.min || RL.MIN) - RL.BACK)) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? null : undefined)).catch(() => {}); }
+  onMesh(X);   /* من تلزمه الآن قناة مباشرة تُفتح */
+  /* والاتصال يبدؤه الأصغر معرّفاً: إن لم يتصل بي (يظنني ما زلت على الخادم مثلاً) طلبتُه منه */
+  for (const p of onPl(X)) { const u = p.u; if (u >= ME.uid || X.mesh[u] || !X.in || X.conn === false || !onNeedPc(X, u) || now - Math.max(r.G.get(u) || 0, r.S.get(u) || 0, r.A.get(u) || 0) < RL.GRACE + 3500) continue; r.A.set(u, now); ON.db.set(`rooms/${X.id}/sig/${u}/${ME.uid}`, {t:'r', id:uidGen()}).catch(() => {}); }
+  if (!r.on) return;
+  if (now - r.t1 > 20000) r.n = 0;   /* ثبت: المحاولات تُعدّ من جديد */
+  if (r.pt ? now - r.pt > 7000 : now - (r.pl || 0) > RL.PING) { if (r.pt) return onRlLost(X, 1); r.pt = r.pl = now; r.pp = performance.now(); try { r.ws.send('?'); } catch (e) {} onRlSend(X, 9, [0xFFFFFFFF, 0xFFFFFFFF], new Uint8Array(1)); }
+  if (r.I.size > 1 && now - r.rx > RL.DEAD && !document.hidden) return onRlLost(X, 2);   /* متصل، ولا يصل من زملائي شيء (كل جهاز يرسل علامة كل خمس ثوانٍ): الخادم لا يوصل */
+  if (!r.bye) for (const u in X.mesh) if (onVia(X, u) && now - (r.T.get(u) || now) > RL.KEEP) { const c = X.mesh[u]; delete X.mesh[u]; try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); }
+}
+async function onRlOpen(X) {
+  const r = X.rl, id = r.id = uidGen(); r.next = Date.now() + 15000; let t = '', ws = null;
+  try { t = API && API.token ? await API.token() : 'x.' + btoa(JSON.stringify({sub:ME.uid})).replace(/=+$/, '') + '.x'; if (ON.room !== X || r.id !== id || r.ws) return;
+    ws = new WebSocket(String(X.rc.url).trim().replace(/^http/, 'ws').replace(/\/+$/, '') + '/r/' + X.id, ['tf1', t]); } catch (e) { console.warn('relay', e); if (ON.room === X && r.id === id) onRlLost(X, 0); return; }
+  r.ws = ws; ws.binaryType = 'arraybuffer'; const T = setTimeout(() => { if (r.ws === ws && !r.on) onRlLost(X, 0); }, 7000);
+  ws.onclose = e => { clearTimeout(T); if (r.ws === ws) onRlLost(X, e.code); }; ws.onerror = () => {};
+  ws.onmessage = e => { if (ON.room !== X || r.ws !== ws) return; const now = Date.now();
+    if (typeof e.data === 'string') {
+      if (e.data === '!') { r.pt = 0; r.R.push(performance.now() - r.pp); if (r.R.length > 40) r.R.shift(); return; }
+      const m = onParse(e.data); if (!m) return;
+      if (m.k === 'hi') { clearTimeout(T); r.on = true; r.i = m.i; r.t1 = r.rx = now; r.pt = r.pl = 0; r.I = new Map(); r.U = []; r.T = new Map(); for (const [i, u] of m.L) { r.U[i] = u; if (u !== ME.uid) { r.I.set(u, i); r.T.set(u, now); } } if (!(X.st && X.st.rl)) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? undefined : 1)).catch(() => {}); }
+      else if (m.k === 'in') { r.U[m.i] = m.u; r.I.set(m.u, m.i); r.T.set(m.u, now); r.G.delete(m.u); }
+      else if (m.k === 'out') { if (r.U[m.i] === m.u) delete r.U[m.i]; if (r.I.get(m.u) === m.i) { r.I.delete(m.u); r.T.delete(m.u); r.G.set(m.u, now); } }
+      if (X.mic) onSend(X); return; }
+    r.rx = now; const h = new Uint8Array(e.data, 0, 2), u = r.U[h[1]]; if (!u || !X.players[u] || h[0] === 9) return; const b = e.data.slice(2);
+    if (h[0] === 1) onFrame({k:'peer', u, b}); else if (h[0] === 2) { const m = onParse(new TextDecoder().decode(b)); if (m && m.u === u) onFrame({k:'peer', m}); } else if (h[0] === 3) onVox(X, u, b); };
+}
+/* الخط بطيء والرسائل متراكمة: التقرير القديم لا قيمة له، فيُترك (إلا الصوت) */
+function onRlSend(X, k, m, b) { const r = X.rl; if (!r.on || r.ws.readyState !== 1 || r.ws.bufferedAmount > (k === 3 ? 60000 : 900)) return; const o = new Uint8Array(9 + b.length), d = new DataView(o.buffer); o[0] = k; d.setUint32(1, m[0], true); d.setUint32(5, m[1], true); o.set(b, 9); try { r.ws.send(o); r.tx = (r.tx || 0) + 1; } catch (e) {} }
+function onRlDrop(X) { const r = X.rl, ws = r.ws, now = Date.now(); r.ws = null; r.on = false; r.id = ''; r.pt = 0; if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} } for (const u of r.I.keys()) r.G.set(u, now); r.I = new Map(); r.U = []; r.T = new Map(); }
+/* انقطع الخادم: يُعاد الاتصال به خمس مرات في ربع دقيقة (والقنوات المباشرة تُفتح في أثناء ذلك)، فإن لم يرجع تُرك خمس دقائق */
+function onRlLost(X, code) {
+  const r = X.rl, now = Date.now(); onRlDrop(X); if (code === 4001) { r.next = now + 60000; }   /* دخل الحساب نفسه من نافذة أخرى */
+  else if (X.conn === false || !navigator.onLine) r.next = now + 1500; else { r.n++; if (r.n > RL.TRY.length || code === 2) { ON.rlNo = now + RL.REST; r.n = 0; } r.next = now + RL.TRY[Math.max(0, Math.min(r.n, RL.TRY.length) - 1)]; }
+  if (X.mic) onSend(X); console.warn('relay lost', code, r.n);
+}
+const onRlMid = R => { const a = R.slice().sort((x, y) => x - y); return a.length ? Math.round(a[Math.floor(a.length / 2)]) : 0; };
+function onRlEnd(X) { const r = X.rl; if (X.lg && r.R.length) ON.db.set(X.lg + '/rt', onRlMid(r.R)).catch(() => {}); onVoxOff(X); onRlDrop(X); if (X.mic && ON.room === X) onSend(X); }
+
+/* الصوت عبر الخادم: مايك المتكلم يُقطَّع أعشار ثانية، 16 ألف عينة في الثانية بأربع بتّات للعينة (IMA ADPCM: 8 كيلوبايت في الثانية)، فيعمل في كل المتصفحات */
+const ON_AS = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767], ON_AI = [-1, -1, -1, -1, 2, 4, 6, 8];
+function onAdStep(q, c) { const s = ON_AS[q.i]; let d = s >> 3; if (c & 4) d += s; if (c & 2) d += s >> 1; if (c & 1) d += s >> 2; q.p = Math.max(-32768, Math.min(32767, q.p + (c & 8 ? -d : d))); q.i = Math.max(0, Math.min(88, q.i + ON_AI[c & 7])); return q.p; }
+function onAdEnc(q, a) { const o = new Uint8Array(4 + (a.length >> 1)); new DataView(o.buffer).setInt16(0, q.p, true); o[2] = q.i; for (let k = 0; k < a.length; k++) { const s = ON_AS[q.i]; let d = a[k] - q.p, c = 0; if (d < 0) { c = 8; d = -d; } if (d >= s) { c |= 4; d -= s; } if (d >= s >> 1) { c |= 2; d -= s >> 1; } if (d >= s >> 2) c |= 1; onAdStep(q, c); o[4 + (k >> 1)] |= k & 1 ? c << 4 : c; } return o; }
+function onAdDec(b) { const u = new Uint8Array(b), q = {p:new DataView(b).getInt16(0, true), i:Math.min(88, u[2])}, o = new Float32Array((u.length - 4) * 2); for (let k = 0; k < o.length; k++) o[k] = onAdStep(q, k & 1 ? u[4 + (k >> 1)] >> 4 : u[4 + (k >> 1)] & 15) / 32768; return o; }
+function onAC() { const C = ON.ac || (ON.ac = new (window.AudioContext || window.webkitAudioContext)()); if (C.state !== 'running') C.resume().catch(() => {}); return C; }
+/* مخرج الصوت: في الآيفون والآيباد من عنصر صوت، فلا يسكته زر الصامت (كالقنوات المباشرة) */
+function onVoxOut(C) { if (ON.vo) return ON.vo; if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1)) { const D = C.createMediaStreamDestination(), a = ON.voa = document.createElement('audio'); a.autoplay = true; a.playsInline = true; a.srcObject = D.stream; document.body.appendChild(a); a.play().catch(() => {}); return ON.vo = D; } return ON.vo = C.destination; }
+function onVoxOn(X) {
+  if (X.vox || !X.stream) return; const C = onAC(), V = X.vox = {src:C.createMediaStreamSource(X.stream), k:C.createScriptProcessor(2048, 1, 1), z:C.createGain(), q:{p:0, i:0}, b:new Int16Array(1600), n:0, s:0, c:0, h:0}, step = C.sampleRate / 16000; V.z.gain.value = 0;
+  V.k.onaudioprocess = e => { if (X.vox !== V) return; const a = e.inputBuffer.getChannelData(0); for (let j = 0; j < a.length; j++) { V.s += a[j]; V.c++; if (++V.h < step) continue; V.h -= step; V.b[V.n++] = Math.max(-32768, Math.min(32767, Math.round(V.s / V.c * 32767))); V.s = V.c = 0; if (V.n === 1600) { V.n = 0; onRlSend(X, 3, X.vm, onAdEnc(V.q, V.b)); } } };
+  V.src.connect(V.k); V.k.connect(V.z); V.z.connect(C.destination);
+}
+function onVoxOff(X) { const V = X.vox; if (!V) return; X.vox = null; V.k.onaudioprocess = null; for (const n of [V.src, V.k, V.z]) try { n.disconnect(); } catch (e) {} }
+function onVox(X, u, b) {
+  if (onPv() || b.byteLength < 8 || !Object.values(X.talk || {}).some(t => t && t.u === u)) return;   /* لا يُسمع إلا من معه المايك الآن */
+  const C = onAC(), a = onAdDec(b), f = C.createBuffer(1, a.length, 16000), V = (X.vi = X.vi || {})[u] || (X.vi[u] = {t:0, n:0}), now = C.currentTime; if (V.t < now + .02) V.t = now + .18; else if (V.t > now + .9) return;   /* مهلة تمتص تفاوت الوصول؛ وما تراكم يُسقط ليلحق */
+  f.getChannelData(0).set(a); const s = C.createBufferSource(); s.buffer = f; s.connect(onVoxOut(C)); s.start(V.t); V.t += f.duration; V.n++;
+}
 function onMesh(X) {
-  const P = onPl(X).filter(p => p.u !== ME.uid);
-  for (const u in X.mesh) if (!P.some(p => p.u === u)) { const c = X.mesh[u]; try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); delete X.mesh[u]; onFrame({k:'peer', m:{u, gone:1}}); }
-  for (const p of P) if (!X.mesh[p.u] && ME.uid < p.u) onCall(X, p.u, 0);
+  const P = onPl(X).filter(p => p.u !== ME.uid), has = new Set(P.map(p => p.u));
+  for (const u in X.mesh) if (!has.has(u)) { const c = X.mesh[u]; try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); delete X.mesh[u]; }
+  for (const u of X.had || []) if (!has.has(u)) onFrame({k:'peer', m:{u, gone:1}}); X.had = has;   /* من خرج تختفي سيارته، ولو لم تكن بيننا قناة مباشرة */
+  for (const p of P) if (!X.mesh[p.u] && ME.uid < p.u && onNeedPc(X, p.u)) onCall(X, p.u, 0);
   if (X.mic) onSend(X);
 }
 function onPc(X, u, id) {
-  const pc = new RTCPeerConnection(ON_ICE), old = X.mesh[u], c = X.mesh[u] = {pc, id, n:(old && old.n) || 0}; if (old) { try { old.pc.close(); } catch (e) {} if (old.au) old.au.remove(); }
+  const pc = new RTCPeerConnection(ON_ICE), old = X.mesh[u], c = X.mesh[u] = {pc, id, n:(old && old.n) || 0, t0:Date.now()}; if (old) { try { old.pc.close(); } catch (e) {} if (old.au) old.au.remove(); }
   if (!onPv()) pc.ontrack = e => { const a = c.au || (c.au = document.createElement('audio')); a.autoplay = true; a.playsInline = true; a.srcObject = e.streams[0] || new MediaStream([e.track]); document.body.appendChild(a); a.play().catch(() => {}); };
   c.wire = dc => { c.dc = dc; dc.binaryType = 'arraybuffer'; dc.onmessage = ev => { if (ON.room !== X) return;
     if (typeof ev.data !== 'string') { if (ev.data instanceof ArrayBuffer) onFrame({k:'peer', u, b:ev.data}); return; }   /* تقرير مختصر: من القناة إلى اللعبة كما هو، وصاحبه صاحب القناة */
@@ -514,7 +650,8 @@ function onPc(X, u, id) {
     if (m.fw) { const t = X.mesh[m.fw]; try { if (onOpen(t)) t.dc.send(JSON.stringify(m.m)); else dc.send(JSON.stringify({nofw:m.fw})); } catch (e) {} return; }
     if (m.nofw) { X.nofw = X.nofw || {}; (X.nofw[m.nofw] = X.nofw[m.nofw] || {})[u] = Date.now() + 10000; return; }
     onFrame({k:'peer', m}); }; };
-  pc.onconnectionstatechange = () => { if (ON.room === X && X.mesh[u] === c && pc.connectionState === 'failed' && ME.uid < u && c.n < 3) onCall(X, u, c.n + 1); };
+  pc.onconnectionstatechange = () => { if (ON.room !== X || X.mesh[u] !== c) return; if (pc.connectionState === 'connected') c.n = 0;   /* نجح: المحاولات الثلاث لكل انقطاع، لا للّعبة كلها (البند 44) */
+    else if (pc.connectionState === 'failed' && ME.uid < u && c.n < 3 && onNeedPc(X, u)) onCall(X, u, c.n + 1); };
   return c;
 }
 const onGather = pc => new Promise(ok => { if (pc.iceGatheringState === 'complete') return ok(); const t = setTimeout(ok, 2500); pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); ok(); } }); });
@@ -524,12 +661,13 @@ async function onCall(X, u, n) {
     c.snd = c.pc.addTransceiver('audio', {direction:'sendrecv'}).sender; c.wire(c.pc.createDataChannel('car', {ordered:false, maxRetransmits:0}));
     await c.pc.setLocalDescription(await c.pc.createOffer()); await onGather(c.pc); if (ON.room !== X || X.mesh[u] !== c) return;
     await ON.db.set(`rooms/${X.id}/sig/${u}/${ME.uid}`, {t:'o', id:c.id, s:c.pc.localDescription.sdp});
-    setTimeout(() => { if (ON.room === X && X.mesh[u] === c && c.pc.connectionState !== 'connected' && c.n < 3) onCall(X, u, c.n + 1); }, 20000);
+    setTimeout(() => { if (ON.room === X && X.mesh[u] === c && c.pc.connectionState !== 'connected' && c.n < 3 && onNeedPc(X, u)) onCall(X, u, c.n + 1); }, 20000);
   } catch (e) { console.warn('call', e); }
 }
 async function onSig(X, S) {
   for (const u in S) { const m = S[u]; if (!m || (X.sg = X.sg || {})[u] === m.id + m.t) continue; X.sg[u] = m.id + m.t; ON.db.del(`rooms/${X.id}/sig/${ME.uid}/${u}`).catch(() => {});
     try {
+      if (m.t === 'r') { const r = X.rl; if (r.I.has(u)) { r.I.delete(u); r.T.delete(u); if (X.mic) onSend(X); } if (ME.uid < u && !onLive(X.mesh[u]) && !onFresh(X.mesh[u])) onCall(X, u, 0); continue; }   /* الزميل عاد من انقطاع ويطلب أن نتصل به من جديد */
       if (m.t === 'o') { const c = onPc(X, u, m.id); c.pc.ondatachannel = e => c.wire(e.channel); await c.pc.setRemoteDescription({type:'offer', sdp:m.s}); const t = c.pc.getTransceivers()[0]; if (t) { t.direction = 'sendrecv'; c.snd = t.sender; }
         await c.pc.setLocalDescription(await c.pc.createAnswer()); await onGather(c.pc); if (ON.room !== X || X.mesh[u] !== c) continue; await ON.db.set(`rooms/${X.id}/sig/${u}/${ME.uid}`, {t:'a', id:m.id, s:c.pc.localDescription.sdp}); if (X.mic) onSend(X); }
       else { const c = X.mesh[u]; if (c && c.id === m.id) { await c.pc.setRemoteDescription({type:'answer', sdp:m.s}); if (X.mic) onSend(X); } }
@@ -716,7 +854,7 @@ async function onTeacher() {
   try { await onDb(); } catch (e) { console.error(e); B.innerHTML = '<p>تعذّر الاتصال.</p>'; return; }
   onUnsub(); ON.sel.clear(); ON.lgB = ''; ON.LG = null; if (ON.ptsT !== TD.view) { ON.pts = null; ON.ptsT = TD.view; } const R = () => { if (!$('#tv-online').hidden) onTRender(); };
   onSub('cfg/' + TD.view, v => { ON.cfg[TD.view] = v; R(); }); for (const c of myClasses()) for (const s of ON_SLOTS) onWatch(onKey(TD.view, c), s, R);
-  if (isAdmin()) { onSub('on', v => { ON.now = Object.keys(v || {}).length; R(); }); onSub('lim/max', v => { ON.lim = +v > 0 ? +v : ON.CAP; R(); }); }
+  if (isAdmin()) { onSub('on', v => { ON.now = Object.keys(v || {}).length; R(); }); onSub('lim/max', v => { ON.lim = +v > 0 ? +v : ON.CAP; R(); }); onSub('relay', v => { ON.rcfg = v || {}; R(); }); }
   onTRender(true);
 }
 /* دليل الشعب: ليعرف الطلاب شعب مدرستهم في «تتحدى من؟» */
@@ -755,7 +893,7 @@ const onSw = (on, dis, fn, ic, t) => `<button class="onsw${on ? ' on' : ''}" ${d
 function onTCfg() {
   const g = onCfg().g || {}, st = onCfg().st || {}, sub = (k, t) => `<button class="gchip${(ON.tc || 'all') === k ? ' on' : ''}" onclick="ON.tc='${k}';onTRender(true)">${t}</button>`;
   let h = `<div class="gchips">${sub('all', '🏫 جميع شعبي')}${sub('st', '👥 تخصيصات الطلاب')}</div>`;
-  if (ON.tc !== 'st') return h + `<div class="card"><p style="margin-top:0">الأخضر يعمل، والرمادي متوقف. يسري على جميع شعبك فوراً، حتى أثناء اللعب.</p><div class="onsws big">${ON_OPTS.map(([k, ic, t]) => onSw(g[k] !== false && g.on !== false, k !== 'on' && g.on === false, `onSetG('${k}')`, ic, t)).join('')}</div></div>` + (isAdmin() ? `<div class="card"><h3 style="margin-top:0">🌐 الحد الأعلى للاعبين في المنصة كلها</h3><p>يلعب الآن: <b>${ON.now || 0}</b> من <b>${ON.lim || ON.CAP}</b>. من يأتي بعد الحد تظهر له رسالة ليحاول لاحقاً. هذا الخيار يظهر لك وحدك.</p><div class="row"><input id="onLim" type="number" min="6" max="2000" value="${ON.lim || ON.CAP}" style="width:110px"><button class="btn sm" onclick="onSetLim()">حفظ</button></div></div>` : '');
+  if (ON.tc !== 'st') return h + `<div class="card"><p style="margin-top:0">الأخضر يعمل، والرمادي متوقف. يسري على جميع شعبك فوراً، حتى أثناء اللعب.</p><div class="onsws big">${ON_OPTS.map(([k, ic, t]) => onSw(g[k] !== false && g.on !== false, k !== 'on' && g.on === false, `onSetG('${k}')`, ic, t)).join('')}</div></div>` + (isAdmin() ? `<div class="card"><h3 style="margin-top:0">🌐 الحد الأعلى للاعبين في المنصة كلها</h3><p>يلعب الآن: <b>${ON.now || 0}</b> من <b>${ON.lim || ON.CAP}</b>. من يأتي بعد الحد تظهر له رسالة ليحاول لاحقاً. هذا الخيار يظهر لك وحدك.</p><div class="row"><input id="onLim" type="number" min="6" max="2000" value="${ON.lim || ON.CAP}" style="width:110px"><button class="btn sm" onclick="onSetLim()">حفظ</button></div></div>` + onRlCard() : '');
   const C = myClasses(); if (!ON.fc) ON.fc = new Set(C.slice(0, 1));
   const L = TD.students.filter(s => !s.archived && !s.moved && !s.removed && s.active !== false && ON.fc.has(s.cls)), P = ON.pts || {}; ON.list = L;
   L.sort((a, b) => (ON.sort === 'pts' ? (P[b.uid] || 0) - (P[a.uid] || 0) : 0) || (a.name || '').localeCompare(b.name || '', 'ar'));
@@ -771,6 +909,32 @@ function onTCfg() {
 function onFlip(o, k, v) { o = Object.assign({}, o); if (k === 'on') { if (v) return null; return {on:false, solo:false, teams:false, vs:false, mic:false}; } if (v) delete o[k]; else o[k] = false; return Object.keys(o).length ? o : null; }
 async function onSave(p, v) { try { await ON.db.set(`cfg/${TD.view}/${p}`, v); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
 async function onSetLim() { const v = Math.round(+$('#onLim').value); if (!(v >= 6 && v <= 2000)) return toast('اكتب رقماً من 6 إلى 2000'); document.activeElement.blur(); try { await ON.db.set('lim/max', v); toast('حُفظ الحد: ' + v + ' ✓'); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
+/* المدير: الخادم الوسيط (البند 42): عنوانه، وتشغيله وإيقافه، وفحص تأخيره من هذا الجهاز */
+function onRlCard() {
+  const c = ON.rcfg || {}, m = +c.min || RL.MIN;
+  return `<div class="card"><h3 style="margin-top:0">🛰️ الخادم الوسيط للألعاب الكبيرة (من ${m} لاعباً)</h3><p>${!c.url ? 'لم يُركَّب بعد، فكل الألعاب باتصال مباشر بين الأجهزة.' : c.on === true ? '🟢 يعمل: اللعبة التي يبلغ لاعبوها ' + m + ' تنتقل إليه وحدها، وتعود إلى الاتصال المباشر وحدها إن تعطّل أو انتهى رصيده اليومي.' : '⚪ موقوف: كل الألعاب باتصال مباشر بين الأجهزة.'} هذا الخيار يظهر لك وحدك.</p>
+    <div class="row"><input id="onRlU" type="text" inputmode="url" dir="ltr" placeholder="https://tafheet-relay.….workers.dev" value="${esc(c.url || '')}" style="flex:1;min-width:220px"><button class="btn sm" onclick="onSetRl()">حفظ وتشغيل</button>${c.url ? `<button class="btn sm" onclick="onRlFlip()">${c.on === true ? '⏸ إيقاف' : '▶ تشغيل'}</button><button class="btn sm" onclick="onRlTest()">📏 فحص التأخير</button>` : ''}</div><p class="note" id="onRlM" ${ON.rlMsg ? '' : 'hidden'}>${esc(ON.rlMsg || '')}</p></div>`;
+}
+async function onSetRl() {
+  const u = String($('#onRlU').value || '').trim().replace(/\/+$/, ''); if (u && !(/^https:\/\/[\w-]+(\.[\w-]+)+(:\d+)?$/.test(u) || (DEMO && /^http:\/\/127\.0\.0\.1:\d+$/.test(u)))) return toast('العنوان يبدأ بـ https:// وينتهي بـ workers.dev', 5000);
+  document.activeElement.blur(); try { await ON.db.set('relay', u ? {url:u, on:true, min:+(ON.rcfg || {}).min || RL.MIN} : null); toast(u ? 'حُفظ العنوان، والخادم الوسيط يعمل ✓' : 'حُذف العنوان'); if (u) onRlTest(); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); }
+}
+async function onRlFlip() { const c = ON.rcfg || {}; try { await ON.db.set('relay/on', c.on !== true); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
+const onRlSay = t => { ON.rlMsg = t; const e = $('#onRlM'); if (e) { e.hidden = !t; e.textContent = t; } };
+/* فحص: يردّ الخادم؟ يقبل رمز الدخول؟ وكم يستغرق الذهاب والعودة (اثنا عشر قياساً، الأوسط والأسوأ) */
+async function onRlTest() {
+  const url = String((ON.rcfg || {}).url || '').replace(/\/+$/, ''); if (!url) return; onRlSay('⏳ جارٍ الفحص…');
+  try { const r = await Promise.race([fetch(url + '/', {cache:'no-store'}), new Promise((ok, no) => setTimeout(() => no(new Error('time')), 8000))]); if (!(await r.text()).startsWith('tafheet-relay')) throw new Error('other'); }
+  catch (e) { return onRlSay('🔴 الخادم لا يردّ على هذا العنوان. تأكد من العنوان، أو أعد المحاولة بعد دقيقة إن كنت ركّبته الآن.'); }
+  let ws = null; const L = [];
+  try {
+    const t = API && API.token ? await API.token() : 'x.' + btoa(JSON.stringify({sub:ME.uid})).replace(/=+$/, '') + '.x'; ws = new WebSocket(url.replace(/^http/, 'ws') + '/r/test-' + uidGen(), ['tf1', t]);
+    await new Promise((ok, no) => { ws.onmessage = ok; ws.onclose = ws.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('time')), 9000); });
+    for (let i = 0; i < 12; i++) { const a = performance.now(); await new Promise((ok, no) => { ws.onmessage = e => { if (e.data === '!') ok(); }; ws.send('?'); setTimeout(() => no(new Error('time')), 5000); }); L.push(performance.now() - a); await new Promise(ok => setTimeout(ok, 120)); }
+    onRlSay(`🟢 الخادم يعمل. التأخير ذهاباً وعودة من هذا الجهاز: ${onRlMid(L)} جزءاً من ألف من الثانية (الأوسط من ${L.length} قياساً، والأسوأ ${Math.round(Math.max(...L))}).`);
+  } catch (e) { console.warn('relay test', e); onRlSay(String(e.message) === 'refused' ? '🔴 الخادم يردّ لكنه رفض الدخول (قد يكون رصيده اليومي انتهى). الألعاب تعمل باتصال مباشر.' : '🔴 الخادم لم يردّ في الوقت. الألعاب تعمل باتصال مباشر.'); }
+  finally { try { ws && ws.close(); } catch (e) {} }
+}
 function onSetG(k) { const g = onCfg().g || {}; onSave('g', onFlip(g, k, g[k] === false)); }
 function onSetS(u, k) { const o = (onCfg().st || {})[u] || {}; onSave('st/' + u, onFlip(o, k, o[k] === false)); }
 async function onBulk(k, v) { const st = Object.assign({}, onCfg().st || {}); let skip = 0; for (const u of ON.sel) { const o = st[u] || {}; if (k !== 'on' && o.on === false) { skip++; continue; } const n = onFlip(o, k, v); if (n) st[u] = n; else delete st[u]; } await onSave('st', st); toast(skip ? `طُبّق، ما عدا ${skip} وضعُ الأونلاين معطّل عندهم` : 'طُبّق على المحدَّدين ✓'); }
