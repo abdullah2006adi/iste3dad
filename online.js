@@ -680,7 +680,7 @@ function onWatch(k, slot, cb) { onSub(`open/${k}/${slot}`, rid => { const id = k
 function onWatchRoom(rid, cb) { if (ON.live[rid]) return; const R = ON.live[rid] = {id:rid}; for (const p of ['meta', 'players', 'st/play', 'st/z/at']) onSub(`rooms/${rid}/${p}`, v => { if (p === 'st/play') R.st = {play:v}; else if (p === 'st/z/at') R.zat = +v || 0; else R[p] = v; cb(); }); }
 const onGet = (k, slot) => { const R = ON.live[ON.open[k + '/' + slot]]; return onAlive(R) ? R : null; };
 async function openOnline(v) {
-  ON.back = curScreen(); if (ON.back === 'scrOnline') ON.back = ON.back0; ON.back0 = ON.back; ON.v = v || 'home'; showScreen('scrOnline'); $('#onBody').innerHTML = '<p>⏳ جارٍ التحميل…</p>';
+  ON.back = curScreen(); if (ON.back === 'scrOnline') ON.back = ON.back0; ON.back0 = ON.back; ON.v = v || 'home'; showScreen('scrOnline'); $('#onBody')._h = null; $('#onBody').innerHTML = '<p>⏳ جارٍ التحميل…</p>';   /* _h: ما رُسم آخر مرة. بلا تفريغه كانت الصفحة إذا فُتحت ثانيةً ولم يتغير شيء تبقى على «جارٍ التحميل» */
   try { await onDb(); } catch (e) { console.error(e); $('#onBody').innerHTML = '<div class="card">تعذّر الاتصال. تأكّد من الإنترنت ثم حاول مرة أخرى.</div>'; return; }
   onUnsub(); const R = () => { if (curScreen() === 'scrOnline') onRender(); };
   if (ON.priv = !ME.cuid) { onSub('pub', v => { ON.pub = v || {}; for (const r in ON.pub) onWatchRoom(r, R); R(); }); }
