@@ -10,7 +10,7 @@
 const ON = {
   URL:'https://iste3dad-default-rtdb.europe-west1.firebasedatabase.app',
   GAME:'https://abdullah2006adi.github.io/tafheet/', MAP:'mmxtkpf1mvzb5',
-  MIN:6, MAX:30, LEN:10 * 60000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, ALLMAX:10, CAP:100, BLOCK:45000, HOLD:30 * 60000,
+  MIN:6, MAX:30, LEN:10 * 60000, LOW:20000, BREAK:10000, NQ:10, VSMIN:5, VSMAX:15, ALLMAX:10, CAP:100, BLOCK:45000, HOLD:30 * 60000,
   db:null, subs:[], v:'home', cfg:{}, dir:null, open:{}, live:{}, room:null, tv:'games', sel:new Set(), selOn:false, fc:null, sort:'pts', pts:null
 };
 const ON_KINDS = {solo:'فردي', teams:'فريقان', vs:'تحدي الصفوف (صفان)', all:'تحدي الصفوف (شامل)'};
@@ -270,7 +270,7 @@ function onRoomOpen(X) {
     onBalance(X); onTick(X); onRlay(X); onMesh(X); if (X.listen) onWho(X); });
   X.conn = true; if (ON.db.conn) X.off.push(ON.db.conn(up => { if (ON.room !== X || up === X.conn) return; X.conn = up; if (up) { X.onAt = Date.now(); onBack(X); } else { X.offAt = Date.now(); onFrame({k:'net', on:false}); } }));
   L('st', v => { X.st = v; onTick(X); onQuiz(X); });
-  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) { onQuiz(X); onRlay(X); onCheck(X); } else clearInterval(X.qi); }, 700);
+  onQs(X.meta.ls).then(q => { X.qs = q; onQuiz(X); }).catch(e => console.warn('qs', e)); X.qi = setInterval(() => { if (ON.room === X) { onQuiz(X); onRlay(X); onCheck(X); if (X.low) onTick(X); } else clearInterval(X.qi); }, 700);
   L('picks', v => { X.picks = v || {}; onTaken(X); });
   L('talk', v => onTalk(X, v || {}));
   L('sig/' + ME.uid, v => onSig(X, v || {}));
@@ -290,6 +290,8 @@ function onBalance(X) {
 function onTick(X) {
   if (!X.players[ME.uid]) return;
   const N = onNeed(X), play = !!(X.st && X.st.play);
+  /* نقص العدد عن الحد أثناء اللعب: قد يكون انقطاعاً قصيراً عند أحدهم، فتُنتظر عودته عشرين ثانية قبل أن تتوقف الجولة عند الجميع (البند 44) */
+  if (play && !N.ok) { const now = Date.now(); if (!X.low) X.low = now; if (now - X.low < ON.LOW) { onFrame({k:'go', on:true, txt:''}); return onBar(X, N, true); } } else X.low = 0;
   if (!X.listen && N.ok !== play) ON.db.tx(`rooms/${X.id}/st`, v => (!!(v && v.play) === N.ok ? undefined : Object.assign({}, v || {}, {play:N.ok, at:ON.db.now(), rd:((v && v.rd) || 0) + (N.ok ? 1 : 0)}))).then(r => { if (r.ok && r.val && X.meta.day) return ON.db.set(`log/${X.meta.day}/${X.id}/pg/r${r.val.rd}/${N.ok ? 'a' : 'b'}`, ON.db.now()); }).catch(e => console.warn('st', e));
   onFrame({k:'go', on:play, txt:N.txt}); onBar(X, N, play);
 }
