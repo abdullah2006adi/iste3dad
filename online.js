@@ -155,6 +155,7 @@ async function onLogIn(X) {
 const ON_ICE = {iceServers:[{urls:['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}]};
 const ON_NETMSG = 'شبكتك لا تسمح باللعب الجماعي. اتصل بشبكة البيت (الواي فاي)، وأوقف برنامج تغيير الموقع (VPN) إن كان يعمل، ثم حاول مرة أخرى.';
 /* فحص الشبكة: يسأل خادمين خارجيين «ما عنواني؟». لا جواب = الشبكة تمنع الاتصال المباشر؛ وعنوانان مختلفان من المنفذ نفسه = شبكة تغيّر المنفذ لكل جهة فلا يصل إليها الزملاء */
+const ON_NBMSG = '📡 شبكتك تمنع الاتصال المباشر، فستلعب عبر الخادم الوسيط';
 function onNetProbe() {
   return new Promise(ok => {
     if (!window.RTCPeerConnection) return ok({bad:'none'}); let pc, t; const F = {}; let v6 = false;
@@ -167,11 +168,12 @@ function onNetProbe() {
   });
 }
 const onSay = (t, m) => openModal(`<h3 style="margin-top:0">${t}</h3><p>${m}</p><div class="row"><button class="btn alt" onclick="closeModal()">حسناً</button></div>`);
+/* نتيجة الفحص تُحفظ خمس دقائق. من تمنع شبكته الاتصال المباشر (ON.nb) يدخل عبر الخادم الوسيط إن كان يعمل ووصل إليه من شبكته، ويُتأكد من ذلك في كل دخول */
 async function onGate() {
-  if (!(ON.netAt && Date.now() - ON.netAt < 5 * 60000)) {
-    toast('⏳ جارٍ فحص شبكتك…', 6000); const r = await (ON.probe || (DEMO ? async () => ({bad:''}) : onNetProbe))();
-    if (r.bad) { console.warn('net', r.bad); onSay('📡 لا تستطيع اللعب من هذه الشبكة', ON_NETMSG); return false; } ON.netAt = Date.now();
-  }
+  const old = ON.netAt && Date.now() - ON.netAt < 5 * 60000; let bad = old && ON.nb ? 'nb' : '';
+  if (!old) { toast('⏳ جارٍ فحص شبكتك…', 6000); bad = (await (ON.probe || (DEMO ? async () => ({bad:''}) : onNetProbe))()).bad; }
+  if (bad) { console.warn('net', bad); if (!(await onRlUp())) { ON.netAt = 0; onSay('📡 لا تستطيع اللعب من هذه الشبكة', ON_NETMSG); return false; } if (!old) toast(ON_NBMSG, 5000); }
+  if (!old) { ON.netAt = Date.now(); ON.nb = !!bad; }
   await onDb(); if (onIsT()) return true;   /* المعلم يدخل دائماً ليتابع طلابه */
   const [O, m] = await Promise.all([ON.db.get('on'), ON.db.get('lim/max')]); O && delete O[ME.uid];
   if (Object.keys(O || {}).length >= (+m > 0 ? +m : ON.CAP)) { onSay('🕐 الأونلاين مكتمل الآن', 'بلغ عدد اللاعبين في المنصة حدّه الأعلى. حاول مرة أخرى بعد قليل.'); return false; }
@@ -249,7 +251,7 @@ async function onJoin(rid, listen) {
     if (!listen) { const [from, to] = m.type === 'vs' ? (tm === 'a' ? [0, ON.VSMAX] : [ON.VSMAX, 2 * ON.VSMAX]) : [0, ON.MAX];
       for (let i = from; i < to && seat < 0; i++) if ((await ON.db.tx(`rooms/${rid}/seats/s${i}`, v => (v == null ? ME.uid : undefined))).ok) seat = i;
       if (seat < 0) { if (sq) await ON.db.del(`rooms/${rid}/seats/${sq}`).catch(() => {}); return toast(m.type === 'vs' ? 'اكتمل عدد صفك: 15 طالباً' : 'اكتمل العدد: 30 لاعباً. ادخل حين يخرج أحدهم'); } }
-    const me = {n:onName(), cls:ME.cls || '', cu:ME.cuid || '', tm, at:ON.db.now()}; if (listen) me.w = 1; if (onIsT()) me.t = 1; if (onPv()) me.pv = 1;
+    const me = {n:onName(), cls:ME.cls || '', cu:ME.cuid || '', tm, at:ON.db.now()}; if (listen) me.w = 1; if (onIsT()) me.t = 1; if (onPv()) me.pv = 1; if (ON.nb) me.nb = 1;   /* nb: شبكته تمنع الاتصال المباشر، فبينه وبين كل زميل الخادم الوسيط */
     const X = ON.room = {id:rid, meta:m, me, seat, sq, players:{}, st:R.st, picks:{}, talk:{}, off:[], disc:[], mesh:{}, look:null, pick:'', ready:false, listen:!!listen};
     X.disc.push(ON.db.disc(`rooms/${rid}/players/${ME.uid}`)); X.disc.push(ON.db.disc('on/' + ME.uid)); ON.db.set('on/' + ME.uid, rid).catch(e => console.warn('on', e)); if (seat >= 0) X.disc.push(ON.db.disc(`rooms/${rid}/seats/s${seat}`)); if (sq) X.disc.push(ON.db.disc(`rooms/${rid}/seats/${sq}`));
     await ON.db.set(`rooms/${rid}/players/${ME.uid}`, me);
@@ -261,7 +263,7 @@ function onRoomOpen(X) {
   showScreen('scrOGame');
   const had = onFrOpen();   /* اللعبة باقية في الإطار من لعبة سابقة: لا تحميل، وتُبلَّغ باللعبة الجديدة في آخر هذه الدالة */
   let seen = false;
-  X.rl = {ws:null, on:false, i:-1, I:new Map(), U:[], T:new Map(), G:new Map(), S:new Map(), A:new Map(), R:[], n:0, next:0, rx:0}; X.off.push(ON.db.on('relay', v => { if (ON.room !== X) return; X.rc = v; onRlay(X); }));
+  X.rl = {ws:null, on:false, i:-1, I:new Map(), U:[], T:new Map(), G:new Map(), S:new Map(), A:new Map(), V:new Set(), R:[], n:0, next:0, rx:0}; X.off.push(ON.db.on('relay', v => { if (ON.room !== X) return; X.rc = v; onRlay(X); }));
   L('meta', v => { if (v) seen = true; else if (seen) onLeave(true, 'أُلغيت اللعبة'); });
   L('players', v => { X.players = v || {}; const mine = X.players[ME.uid]; if (mine) { X.in = true; if (mine.tm !== X.me.tm) { X.me.tm = mine.tm; onFrame({k:'team', team:mine.tm}); } }
     /* سجلي حُذف وأنا في لعبتي: انقطع اتصالي فنُفّذ ما سُجّل للانقطاع (الآن أو متأخراً بعد عودتي) — أرجع إلى مكاني بدل الخروج (البند 44) */
@@ -498,7 +500,7 @@ async function onMicOn(X, scope) {
 function onSend(X) {
   const tr = X.stream && X.stream.getAudioTracks()[0], to = p => !!(tr && p && !p.pv && (X.mic === 'all' || p.t || p.tm === X.mic)), m = [0, 0];
   for (const u in X.mesh) { const c = X.mesh[u]; const t = to(X.players[u]) && !onVia(X, u) ? tr : null; if (c.snd && c.tk !== t) { c.tk = t; c.snd.replaceTrack(t).catch(() => { c.tk = undefined; }); } }
-  if (tr && X.rl.on) for (const [u, i] of X.rl.I) if (to(X.players[u])) onBit(m, i); X.vm = m; m[0] || m[1] ? onVoxOn(X) : onVoxOff(X);   /* البند 42 */
+  if (tr && X.rl.on) for (const [u, i] of X.rl.I) if (to(X.players[u]) && onVia(X, u)) onBit(m, i); X.vm = m; m[0] || m[1] ? onVoxOn(X) : onVoxOff(X);   /* البند 42 */
 }
 function onMicOff(X) {
   const ch = X.mic; if (!ch) return; X.mic = ''; clearInterval(X.iv); if (X.stream) { X.stream.getTracks().forEach(t => t.stop()); X.stream = null; } onSend(X); if (X.micD) X.micD();
@@ -512,13 +514,17 @@ function onTalk(X, t) {
 
 /* ---------- الاتصال المباشر بين الأجهزة ---------- */
 const onOpen = c => !!(c && c.dc && c.dc.readyState === 'open');
-/* مراقبة الاتصال: من لا يصل إلى أكثر من نصف زملائه (وهم اثنان فأكثر) بعد 45 ثانية فالعلة من شبكته هو، فيخرج. ومن تعذّر عليه زميل أو اثنان يوصل بينهما زميل ثالث */
+/* مراقبة الاتصال: من لم تنفتح بيني وبينه قناة في 12 ثانية يصير ما بيننا عبر الخادم الوسيط إن كان يعمل (X.rl.V، وهو يصل إلى الحكم نفسه عنده)، وإلا أوصل بيننا زميل ثالث.
+   ومن لم تنفتح له قناة مع أحد قط، وهم اثنان فأكثر، فشبكته هي المانعة ولو لم يكشفها الفحص الأول: يُكتب ذلك في سجله (nb) فلا ينتظر الداخلون بعده.
+   ومن لا يصل إلى أكثر من نصف زملائه بعد 45 ثانية (لا مباشرةً ولا عبر الخادم) يخرج برسالة */
 function onCheck(X) {
-  if (!X.in) return; const now = Date.now(), P = onPl(X).filter(p => p.u !== ME.uid); let bad = 0, n = 0; X.lost = X.lost || {};
-  for (const u in X.lost) if (!P.some(p => p.u === u)) delete X.lost[u];
-  for (const p of P) { if (onVia(X, p.u) || onOpen(X.mesh[p.u])) { delete X.lost[p.u]; n++; continue; } const t = X.lost[p.u] = X.lost[p.u] || now; if (now - t >= ON.BLOCK) { bad++; n++; } }
-  if (document.hidden || !navigator.onLine || X.conn === false || Date.now() - (X.onAt || 0) < 30000) { X.lost = {}; return; }   /* غائب عن الشاشة أو منقطع أو عائد للتوّ من انقطاع: القنوات تُبنى من جديد، فلا حكم الآن */
-  if (n >= 2 && bad > n / 2) { ON.netAt = 0; onLeave(true); onSay('📡 تعذّر الاتصال بزملائك', ON_NETMSG); }
+  if (!X.in) return; const now = Date.now(), P = onPl(X).filter(p => p.u !== ME.uid), V = X.rl.V, ok = onRlOk(X); let good = 0, slow = 0, bad = 0; X.lost = X.lost || {};
+  for (const u of [...Object.keys(X.lost), ...V]) if (!P.some(p => p.u === u)) { delete X.lost[u]; V.delete(u); }
+  if (document.hidden || !navigator.onLine || X.conn === false || now - (X.onAt || 0) < 30000) { X.lost = {}; return; }   /* غائب عن الشاشة أو منقطع أو عائد للتوّ من انقطاع: القنوات تُبنى من جديد، فلا حكم الآن */
+  for (const p of P) { const o = onOpen(X.mesh[p.u]); if (o) { X.dir = true; V.delete(p.u); } if (o || onVia(X, p.u)) { delete X.lost[p.u]; good++; continue; }
+    const t = now - (X.lost[p.u] = X.lost[p.u] || now); if (t >= RL.SLOW) { slow++; if (ok) V.add(p.u); } if (t >= ON.BLOCK) bad++; }
+  if (ok && !X.dir && !X.me.nb && slow > good && slow + good >= 2) { X.me.nb = 1; ON.nb = true; ON.netAt = now; X.lost = {}; toast(ON_NBMSG, 5000); ON.db.set(`rooms/${X.id}/players/${ME.uid}`, X.me).catch(() => {}); return; }
+  if (bad > good && bad + good >= 2) { ON.netAt = 0; onLeave(true); onSay('📡 تعذّر الاتصال بزملائك', ON_NETMSG); }
 }
 /* ---------- انقطاع الشبكة ونوم الجهاز (البند 44) ----------
    حين ينقطع اتصال اللاعب ينفّذ الخادم ما سُجّل للانقطاع: يحذف سجله ومقعده (فيراه زملاؤه خرج). كان اللاعب عند عودة اتصاله يُخرَج من لعبته. الآن يرجع وحده:
@@ -565,24 +571,30 @@ function onRecall(X) {
    حتى 15 في اللعبة: كل لاعب متصل بكل لاعب مباشرةً كما كان. ومن 16 يصير ذلك ثقيلاً على الجوال (29 اتصالاً، ومع كل واحد قناة صوت)، فتنتقل اللعبة وحدها إلى خادم
    وسيط في Cloudflare (مصدره relay/ في مستودع اللعبة): اتصال واحد لكل جهاز، يرسل إليه تقرير سيارته مرة فيوزعه على من يحتاجه، ومثله الصوت.
    عنوانه في القاعدة: relay = {url, on, min} ويكتبه المدير (تبويب «تخصيص خيارات الأونلاين»). بلا عنوان أو وهو موقوف: كل شيء كما كان.
-   القرار لكل اثنين وحدهما: إن كانا كلاهما على الخادم فعبره (onVia)، وإلا فقناة مباشرة بينهما (onNeedPc). فمن انقطع عن الخادم وحده عاد مباشراً وحده، وإن تعطّل
+   ومن تمنع شبكته الاتصال المباشر (nb في سجله، كشبكة المدرسة) يلعب عبره في أي لعبة: يدخله الجميع، ولا يمرّ به إلا ما بينه وبينهم، والباقون مباشرون فيما بينهم.
+   ومثله اثنان لم تنفتح بينهما قناة في 12 ثانية (V، من onCheck): يدخلانه هما وحدهما.
+   القرار لكل اثنين وحدهما: إن لزمهما (onCross) وكانا كلاهما على الخادم فعبره (onVia)، وإلا فقناة مباشرة بينهما (onNeedPc). فمن انقطع عن الخادم وحده عاد مباشراً وحده، وإن تعطّل
    الخادم أو انتهى رصيده اليومي عاد الجميع مباشرين. ولا تُغلق القنوات المباشرة إلا بعد ثبات الخادم، ولا يُترك الخادم إلا بعد أن تُفتح.
    st/rl في حال اللعبة: دخلت اللعبة الخادم، فمن جاء بعد أن نقص العدد قليلاً دخله مع الباقين (تعود مباشرةً حين يصيرون 12). */
-const RL = {MIN:16, BACK:4, GRACE:2500, KEEP:8000, TRY:[300, 1000, 2000, 4000, 8000], REST:5 * 60000, DEAD:12000, PING:5000};
-const onVia = (X, u) => X.rl.on && X.rl.I.has(u), onBit = (m, i) => { if (i < 32) m[0] = (m[0] | (1 << i)) >>> 0; else m[1] = (m[1] | (1 << (i - 32))) >>> 0; };
-function onRlWant(X) { const c = X.rc, n = onPl(X).length, m = (c && +c.min) || RL.MIN; return !!(c && c.on === true && c.url) && Date.now() >= (ON.rlNo || 0) && (n >= m || (!!(X.st && X.st.rl) && n > m - RL.BACK)); }
+const RL = {MIN:16, BACK:4, GRACE:2500, KEEP:8000, TRY:[300, 1000, 2000, 4000, 8000], REST:5 * 60000, DEAD:12000, PING:5000, SLOW:12000};
+const onCross = (X, u) => X.rl.big || !!X.me.nb || !!(X.players[u] || {}).nb || X.rl.V.has(u), onVia = (X, u) => X.rl.on && X.rl.I.has(u) && onCross(X, u), onBit = (m, i) => { if (i < 32) m[0] = (m[0] | (1 << i)) >>> 0; else m[1] = (m[1] | (1 << (i - 32))) >>> 0; };
+const onRlOk = X => !!(X.rc && X.rc.on === true && X.rc.url) && Date.now() >= (ON.rlNo || 0);
+function onBig(X) { const n = onPl(X).length, m = (X.rc && +X.rc.min) || RL.MIN; return n >= m || (!!(X.st && X.st.rl) && n > m - RL.BACK); }
+const onRlWant = X => onRlOk(X) && (X.rl.big || !!X.me.nb || X.rl.V.size > 0 || onPl(X).some(p => p.nb));
 /* هل تلزم قناة مباشرة معه؟ في اللعبة الصغيرة دائماً. وفي الكبيرة: فقط إن لم يجمعنا الخادم، بعد مهلة قصيرة (قد يكون أحدنا داخلاً إليه الآن أو عائداً) */
-function onNeedPc(X, u) { const r = X.rl; if (!onRlWant(X)) return true; if (onVia(X, u)) return false; return Date.now() - Math.max(r.w0 || 0, r.G.get(u) || 0, r.S.get(u) || 0) > RL.GRACE; }
+function onNeedPc(X, u) { const r = X.rl; if (!window.RTCPeerConnection) return false; if (!onRlWant(X) || !onCross(X, u)) return true; if (onVia(X, u)) return false; return Date.now() - Math.max(r.w0 || 0, r.G.get(u) || 0, r.S.get(u) || 0) > RL.GRACE; }
 function onRlay(X) {
-  const r = X.rl, now = Date.now(), want = onRlWant(X); if (ON.room !== X) return;
+  if (ON.room !== X) return; const r = X.rl, now = Date.now(); r.big = onBig(X); const want = onRlWant(X);
   if (want) { if (!r.w0) r.w0 = now; r.bye = 0; if (!r.ws && now >= r.next && X.conn !== false && navigator.onLine) onRlOpen(X); }
   else { r.w0 = 0;
     if (r.ws) { if (!r.bye) r.bye = now; if (!r.on || now - r.bye > RL.DEAD || onPl(X).every(p => p.u === ME.uid || onOpen(X.mesh[p.u]))) onRlEnd(X); }   /* عودة إلى المباشر: تُفتح القنوات والخادم ما زال يوصل، ثم يُترك */
-    if (X.st && X.st.rl && X.rc && onPl(X).length <= ((+X.rc.min || RL.MIN) - RL.BACK)) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? null : undefined)).catch(() => {}); }
+  }
+  if (X.in && X.rc && X.st && X.st.rl && !r.big) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? null : undefined)).catch(() => {});
   onMesh(X);   /* من تلزمه الآن قناة مباشرة تُفتح */
   /* والاتصال يبدؤه الأصغر معرّفاً: إن لم يتصل بي (يظنني ما زلت على الخادم مثلاً) طلبتُه منه */
   for (const p of onPl(X)) { const u = p.u; if (u >= ME.uid || X.mesh[u] || !X.in || X.conn === false || !onNeedPc(X, u) || now - Math.max(r.G.get(u) || 0, r.S.get(u) || 0, r.A.get(u) || 0) < RL.GRACE + 3500) continue; r.A.set(u, now); ON.db.set(`rooms/${X.id}/sig/${u}/${ME.uid}`, {t:'r', id:uidGen()}).catch(() => {}); }
   if (!r.on) return;
+  if (X.in && r.big && X.st && !X.st.rl) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? undefined : 1)).catch(() => {});
   if (now - r.t1 > 20000) r.n = 0;   /* ثبت: المحاولات تُعدّ من جديد */
   if (r.pt ? now - r.pt > 7000 : now - (r.pl || 0) > RL.PING) { if (r.pt) return onRlLost(X, 1); r.pt = r.pl = now; r.pp = performance.now(); try { r.ws.send('?'); } catch (e) {} onRlSend(X, 9, [0xFFFFFFFF, 0xFFFFFFFF], new Uint8Array(1)); }
   if (r.I.size > 1 && now - r.rx > RL.DEAD && !document.hidden) return onRlLost(X, 2);   /* متصل، ولا يصل من زملائي شيء (كل جهاز يرسل علامة كل خمس ثوانٍ): الخادم لا يوصل */
@@ -598,7 +610,7 @@ async function onRlOpen(X) {
     if (typeof e.data === 'string') {
       if (e.data === '!') { r.pt = 0; r.R.push(performance.now() - r.pp); if (r.R.length > 40) r.R.shift(); return; }
       const m = onParse(e.data); if (!m) return;
-      if (m.k === 'hi') { clearTimeout(T); r.on = true; r.i = m.i; r.t1 = r.rx = now; r.pt = r.pl = 0; r.I = new Map(); r.U = []; r.T = new Map(); for (const [i, u] of m.L) { r.U[i] = u; if (u !== ME.uid) { r.I.set(u, i); r.T.set(u, now); } } if (!(X.st && X.st.rl)) ON.db.tx(`rooms/${X.id}/st/rl`, v => (v ? undefined : 1)).catch(() => {}); }
+      if (m.k === 'hi') { clearTimeout(T); r.on = true; r.i = m.i; r.t1 = r.rx = now; r.pt = r.pl = 0; r.I = new Map(); r.U = []; r.T = new Map(); for (const [i, u] of m.L) { r.U[i] = u; if (u !== ME.uid) { r.I.set(u, i); r.T.set(u, now); } } }
       else if (m.k === 'in') { r.U[m.i] = m.u; r.I.set(m.u, m.i); r.T.set(m.u, now); r.G.delete(m.u); }
       else if (m.k === 'out') { if (r.U[m.i] === m.u) delete r.U[m.i]; if (r.I.get(m.u) === m.i) { r.I.delete(m.u); r.T.delete(m.u); r.G.set(m.u, now); } }
       if (X.mic) onSend(X); return; }
@@ -731,7 +743,7 @@ function onRender() {
   const B = $('#onBody'); if (!B || curScreen() !== 'scrOnline') return onIsT() ? onTRender() : undefined;
   const v = ON.v; let h = '', t = '🎮 أونلاين';
   if (ON.priv) {
-    const g = ((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين', L = Object.keys(ON.pub || {}).map(r => ON.live[r]).filter(R => onAlive(R) && (ON.pub[R.id] || {}).g === g).sort((a, b) => onCars(b).length - onCars(a).length), free = L.filter(R => onCars(R).length < ON.MAX);
+    const g = onPrivG(), L = Object.keys(ON.pub || {}).map(r => ON.live[r]).filter(R => onAlive(R) && (ON.pub[R.id] || {}).g === g).sort((a, b) => onCars(b).length - onCars(a).length), free = L.filter(R => onCars(R).length < ON.MAX);
     h = (L.length ? '<h3>الألعاب المفتوحة الآن</h3>' + L.map(R => onCard(R)).join('') : '<div class="card">لا توجد لعبة مفتوحة الآن. كن أول من يبدأ 🚀</div>') + (free.length ? '' : `<button class="btn big alt" onclick="onNew('solo')">➕ بدء لعبة جديدة</button>`);
   } else {
     const k = onKey(ME.teacherId, ME.cls), off = x => (onMay(x) ? '' : '🔒 أوقفه معلمك'), vsT = R => '🔥 مباراة جارية: ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b);
@@ -834,7 +846,7 @@ async function onAllNew() {
 /* الصفحة الرئيسية للطالب: زر «أونلاين»، و«الصف … يتحداك!!!»، ولافتة التحدي الشامل المفتوح لشعب صفّه الدراسي */
 async function onHome() {
   const B = $('#onHome'); if (!B) return; B.innerHTML = ''; try { await onDb(); } catch (e) { return; }
-  (ON.hs || []).forEach(f => f()); ON.hs = []; let cfg; const W = {solo:{R:null, rs:[]}, teams:{R:null, rs:[]}, vs:{R:null, rs:[]}, all:{R:null, rs:[]}};
+  (ON.hs || []).forEach(f => f()); ON.hs = []; ON.ph = null; let cfg; const W = {solo:{R:null, rs:[]}, teams:{R:null, rs:[]}, vs:{R:null, rs:[]}, all:{R:null, rs:[]}};
   const draw = () => {
     if (!onAllow(cfg, ME.cuid, 'on')) { B.innerHTML = ''; return; } ON.cfg[ME.teacherId] = cfg;
     const k = onKey(ME.teacherId, ME.cls), may = onAllow(cfg, ME.cuid, 'vs'), vs = may && onAlive(W.vs.R) ? W.vs.R : null, al = may && onAlive(W.all.R) ? W.all.R : null, hit = vs && vs.meta.k.indexOf(k) === 1;
@@ -848,7 +860,18 @@ async function onHome() {
   for (const s of ON_SLOTS) ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/${s}`, rid => { const w = W[s]; w.rs.forEach(f => f()); w.rs = []; w.R = rid ? {id:rid} : null; draw(); if (rid) { const X = w.R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); w.rs.push(f); ON.hs.push(f); } } }));
 }
 async function onHitGo(rid, v) { await openOnline(v || 'vs'); onJoin(rid); }
-function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? '' : `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>العب بالسيارات مع طلاب آخرين</small></button>`; }
+/* الحساب الخاص: الشريط نفسه، ومعه عدد الألعاب المفتوحة التي يستطيع دخولها (ألعاب جنسه وفيها مكان). يُستدعى مع كل رسم للصفحة، والمتابعة تبدأ مرة واحدة مع كل دخول للحساب */
+const onPrivG = () => (((ME.acct || {}).sex || '') === 'أنثى' ? 'بنات' : 'بنين');
+async function onPrivHome() {
+  const draw = n => { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? '' : `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b>${n ? `<i class="onpill">${onOpenN(n)}</i>` : ''}<small>العب بالسيارات مع طلاب آخرين</small></button>`; };
+  if (ME.cuid) { ON.ph = null; return draw(0); } if (ON.ph && ON.ph.me === ME) return draw(ON.ph.n);
+  const H = ON.ph = {me:ME, n:0, pub:{}, W:{}}; draw(0); try { await onDb(); } catch (e) { if (ON.ph === H) ON.ph = null; return; } if (ON.ph !== H || ME !== H.me) return;
+  (ON.hs || []).forEach(f => f()); ON.hs = [() => { for (const r in H.W) H.W[r].f.forEach(f => f()); H.W = {}; }];
+  const count = () => { if (ON.ph !== H || ME !== H.me || ME.cuid) return; const n = Object.keys(H.W).filter(r => H.pub[r].g === onPrivG() && onAlive(H.W[r]) && onCars(H.W[r]).length < ON.MAX).length; if (n !== H.n) draw(H.n = n); };
+  ON.hs.push(ON.db.on('pub', v => { H.pub = v || {};
+    for (const r in H.W) if (!H.pub[r]) { H.W[r].f.forEach(f => f()); delete H.W[r]; }
+    for (const r in H.pub) if (!H.W[r]) { const X = H.W[r] = {id:r, f:[]}; for (const p of ['meta', 'players']) X.f.push(ON.db.on(`rooms/${r}/${p}`, w => { X[p] = w; count(); })); } count(); }));
+}
 
 /* ================= صفحة المعلم ================= */
 async function onTeacher() {
@@ -914,7 +937,7 @@ async function onSetLim() { const v = Math.round(+$('#onLim').value); if (!(v >=
 /* المدير: الخادم الوسيط (البند 42): عنوانه، وتشغيله وإيقافه، وفحص تأخيره من هذا الجهاز */
 function onRlCard() {
   const c = ON.rcfg || {}, m = +c.min || RL.MIN;
-  return `<div class="card"><h3 style="margin-top:0">🛰️ الخادم الوسيط للألعاب الكبيرة (من ${m} لاعباً)</h3><p>${!c.url ? 'لم يُركَّب بعد، فكل الألعاب باتصال مباشر بين الأجهزة.' : c.on === true ? '🟢 يعمل: اللعبة التي يبلغ لاعبوها ' + m + ' تنتقل إليه وحدها، وتعود إلى الاتصال المباشر وحدها إن تعطّل أو انتهى رصيده اليومي.' : '⚪ موقوف: كل الألعاب باتصال مباشر بين الأجهزة.'} هذا الخيار يظهر لك وحدك.</p>
+  return `<div class="card"><h3 style="margin-top:0">🛰️ الخادم الوسيط للألعاب الكبيرة (من ${m} لاعباً)</h3><p>${!c.url ? 'لم يُركَّب بعد، فكل الألعاب باتصال مباشر بين الأجهزة.' : c.on === true ? '🟢 يعمل: اللعبة التي يبلغ لاعبوها ' + m + ' تنتقل إليه وحدها، وتعود إلى الاتصال المباشر وحدها إن تعطّل أو انتهى رصيده اليومي. ومن تمنع شبكته الاتصال المباشر (كشبكة المدرسة) يلعب عبره في أي لعبة.' : '⚪ موقوف: كل الألعاب باتصال مباشر بين الأجهزة.'} هذا الخيار يظهر لك وحدك.</p>
     <div class="row"><input id="onRlU" type="text" inputmode="url" dir="ltr" placeholder="https://tafheet-relay.….workers.dev" value="${esc(c.url || '')}" style="flex:1;min-width:220px"><button class="btn sm" onclick="onSetRl()">حفظ وتشغيل</button>${c.url ? `<button class="btn sm" onclick="onRlFlip()">${c.on === true ? '⏸ إيقاف' : '▶ تشغيل'}</button><button class="btn sm" onclick="onRlTest()">📏 فحص التأخير</button>` : ''}</div><p class="note" id="onRlM" ${ON.rlMsg ? '' : 'hidden'}>${esc(ON.rlMsg || '')}</p></div>`;
 }
 async function onSetRl() {
@@ -922,6 +945,14 @@ async function onSetRl() {
   document.activeElement.blur(); try { await ON.db.set('relay', u ? {url:u, on:true, min:+(ON.rcfg || {}).min || RL.MIN} : null); toast(u ? 'حُفظ العنوان، والخادم الوسيط يعمل ✓' : 'حُذف العنوان'); if (u) onRlTest(); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); }
 }
 async function onRlFlip() { const c = ON.rcfg || {}; try { await ON.db.set('relay/on', c.on !== true); } catch (e) { console.error(e); toast('تعذّر الحفظ: ' + errMsg(e)); } }
+/* اتصال قصير بالخادم: يعود به إذا رحّب، وإلا فخطأ (refused رفض · time لم يردّ) */
+async function onRlSock(url, ms) {
+  const t = API && API.token ? await API.token() : 'x.' + btoa(JSON.stringify({sub:ME.uid})).replace(/=+$/, '') + '.x', ws = new WebSocket(String(url).trim().replace(/^http/, 'ws').replace(/\/+$/, '') + '/r/test-' + uidGen(), ['tf1', t]);
+  try { await new Promise((ok, no) => { ws.onmessage = ok; ws.onclose = ws.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('time')), ms); }); } catch (e) { try { ws.close(); } catch (x) {} throw e; } return ws;
+}
+/* أيستطيع هذا الجهاز اللعب عبره من شبكته الآن؟ */
+const onRlUp = async () => { const c = await Promise.race([onDb().then(d => d.get('relay')), new Promise(ok => setTimeout(ok, 8000))]).catch(() => null); if (!(c && c.on === true && c.url)) return false; toast('⏳ جارٍ الاتصال بالخادم الوسيط…', 2500); return onRlReach(c.url); };
+const onRlReach = async url => { try { const ws = await onRlSock(url, 6000); ws.onclose = null; ws.close(); return true; } catch (e) { console.warn('relay reach', e); return false; } };
 const onRlSay = t => { ON.rlMsg = t; const e = $('#onRlM'); if (e) { e.hidden = !t; e.textContent = t; } };
 /* فحص: يردّ الخادم؟ يقبل رمز الدخول؟ وكم يستغرق الذهاب والعودة (اثنا عشر قياساً، الأوسط والأسوأ) */
 async function onRlTest() {
@@ -930,8 +961,7 @@ async function onRlTest() {
   catch (e) { return onRlSay('🔴 الخادم لا يردّ على هذا العنوان. تأكد من العنوان، أو أعد المحاولة بعد دقيقة إن كنت ركّبته الآن.'); }
   let ws = null; const L = [];
   try {
-    const t = API && API.token ? await API.token() : 'x.' + btoa(JSON.stringify({sub:ME.uid})).replace(/=+$/, '') + '.x'; ws = new WebSocket(url.replace(/^http/, 'ws') + '/r/test-' + uidGen(), ['tf1', t]);
-    await new Promise((ok, no) => { ws.onmessage = ok; ws.onclose = ws.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('time')), 9000); });
+    ws = await onRlSock(url, 9000);
     for (let i = 0; i < 12; i++) { const a = performance.now(); await new Promise((ok, no) => { ws.onmessage = e => { if (e.data === '!') ok(); }; ws.send('?'); setTimeout(() => no(new Error('time')), 5000); }); L.push(performance.now() - a); await new Promise(ok => setTimeout(ok, 120)); }
     onRlSay(`🟢 الخادم يعمل. التأخير ذهاباً وعودة من هذا الجهاز: ${onRlMid(L)} جزءاً من ألف من الثانية (الأوسط من ${L.length} قياساً، والأسوأ ${Math.round(Math.max(...L))}).`);
   } catch (e) { console.warn('relay test', e); onRlSay(String(e.message) === 'refused' ? '🔴 الخادم يردّ لكنه رفض الدخول (قد يكون رصيده اليومي انتهى). الألعاب تعمل باتصال مباشر.' : '🔴 الخادم لم يردّ في الوقت. الألعاب تعمل باتصال مباشر.'); }
