@@ -504,7 +504,7 @@ async function onSig(X, S) {
 /* ================= صفحات الطالب ================= */
 /* متابعة لعبة مفتوحة: عددها وأسماء من فيها */
 function onWatch(k, slot, cb) { onSub(`open/${k}/${slot}`, rid => { const id = k + '/' + slot; ON.open[id] = rid; if (rid) onWatchRoom(rid, cb); cb(); }); }
-function onWatchRoom(rid, cb) { if (ON.live[rid]) return; const R = ON.live[rid] = {id:rid}; for (const p of ['meta', 'players', 'st/play']) onSub(`rooms/${rid}/${p}`, v => { if (p === 'st/play') R.st = {play:v}; else R[p] = v; cb(); }); }
+function onWatchRoom(rid, cb) { if (ON.live[rid]) return; const R = ON.live[rid] = {id:rid}; for (const p of ['meta', 'players', 'st/play', 'st/z/at']) onSub(`rooms/${rid}/${p}`, v => { if (p === 'st/play') R.st = {play:v}; else if (p === 'st/z/at') R.zat = +v || 0; else R[p] = v; cb(); }); }
 const onGet = (k, slot) => { const R = ON.live[ON.open[k + '/' + slot]]; return onAlive(R) ? R : null; };
 async function openOnline(v) {
   ON.back = curScreen(); if (ON.back === 'scrOnline') ON.back = ON.back0; ON.back0 = ON.back; ON.v = v || 'home'; showScreen('scrOnline'); $('#onBody').innerHTML = '<p>⏳ جارٍ التحميل…</p>';
@@ -513,6 +513,34 @@ async function openOnline(v) {
   if (ON.priv = !ME.cuid) { onSub('pub', v => { ON.pub = v || {}; for (const r in ON.pub) onWatchRoom(r, R); R(); }); }
   else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ON_SLOTS) onWatch(k, s, R); }
   clearInterval(ON.iv); ON.iv = setInterval(() => { if (curScreen() === 'scrOnline') R(); else clearInterval(ON.iv); }, 5000);
+  clearInterval(ON.iv1); ON.iv1 = setInterval(() => { if (curScreen() === 'scrOnline') onOpenTick(); else clearInterval(ON.iv1); }, 1000);
+}
+/* ---------- الألعاب المفتوحة الآن (قرار «الألعاب المفتوحة في المنصة») ----------
+   لعبة شعبة الطالب المفتوحة في كل نوع سمح به معلمه (فردي، فريقان، صفان، شامل): تُعرض تحت زرَّي القسمين بنوعها وحالتها (جارية وكم بقي من جولتها، أو كم ينقصها
+   لتبدأ) وعدد لاعبيها وبعض أسمائهم وزر «انضم». وعددها في شريط «أونلاين» بالصفحة الرئيسية (onHome). لا يظهر شيء إن لم توجد لعبة. */
+const onOpenL = () => { if (ON.priv || !ME.cuid || !onMay('on')) return []; const k = onKey(ME.teacherId, ME.cls); return ON_SLOTS.filter(s => onMay(onPerm(s))).map(s => onGet(k, s)).filter(Boolean); };
+const onOpenN = n => (n === 1 ? 'لعبة مفتوحة الآن' : n === 2 ? 'لعبتان مفتوحتان الآن' : n + ' ألعاب مفتوحة الآن');
+const onMs = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const onNames = (L, max) => { const N = L.slice(0, max).map(p => esc(p.n)), r = L.length - N.length; return N.join('، ') + (r > 0 ? '، و' + (r === 1 ? 'آخر' : r === 2 ? 'آخران' : r + (r < 11 ? ' آخرين' : ' آخراً')) : ''); };
+function onOpenCard(R) {
+  const t = R.meta.type, C = onCars(R), n = C.length, play = !!(R.st && R.st.play), N = onNeed(R), full = n >= ON.MAX, k = onKey(ME.teacherId, ME.cls);
+  const head = t === 'vs' ? `⚔️ ${esc(R.meta.names.a)} ضد ${esc(R.meta.names.b)}` : t === 'all' ? '🏆 شامل' : t === 'teams' ? '👥 فريقان' : '👤 فردي';
+  /* ما ينقصها لتبدأ، بلفظ من ينتظر: «بانتظار لاعبَين» ← «ينتظرون لاعبَين لتبدأ» */
+  const wait = /^بانتظار /.test(N.txt) ? 'ينتظرون ' + N.txt.replace(/^بانتظار /, '') + ' لتبدأ' : N.txt;
+  let who, part;
+  if (t === 'vs') { const i = R.meta.k.indexOf(k), s = i ? 'b' : 'a', mine = onSide(R, s); who = `<b>${onSide(R, 'a').length} ضد ${onSide(R, 'b').length}</b>` + (mine.length ? ' · من صفك: ' + onNames(mine, 3) : ''); part = Math.min(1, (Math.min(ON.VSMIN, onSide(R, 'a').length) + Math.min(ON.VSMIN, onSide(R, 'b').length)) / (2 * ON.VSMIN)); }
+  else { who = `<b>${n} من ${play ? ON.MAX : ON.MIN}</b>` + (n ? ' · ' + onNames(C, 4) : ''); part = Math.min(1, n / ON.MIN); }
+  return `<div class="card onop"><div class="onop-h">${head}</div>
+    <div class="onop-s ${play ? 'go' : 'wait'}">${play ? '🟢 الجولة جارية' + (R.zat ? ` · بقي <b class="onleft" data-zat="${R.zat}"></b>` : '') : '⏳ ' + esc(wait)}</div>
+    <div class="onop-b ${play ? 'go' : 'wait'}"><i ${play && R.zat ? `data-zat="${R.zat}"` : `style="width:${Math.round((play ? 1 : part) * 100)}%"`}></i></div>
+    <div class="onop-w">${who}</div>
+    ${full ? '<button class="btn big alt" disabled>🔒 اكتمل العدد</button>' : `<button class="btn big alt" onclick="onJoin(${A(R.id)})">انضم</button>`}</div>`;
+}
+const onOpenBox = () => { const L = onOpenL(); return L.length ? `<h3 class="onop-t"><i></i>ألعاب مفتوحة الآن (${L.length})</h3><div class="onops">${L.map(onOpenCard).join('')}</div>` : ''; };
+/* الوقت الباقي من الجولة يُكتب كل ثانية في مكانه (لا تُعاد كتابة الصفحة: فلا يضيع ضغط زر «انضم») */
+function onOpenTick() {
+  if (!ON.db) return; const now = ON.db.now();
+  for (const e of document.querySelectorAll('#onBody [data-zat]')) { const left = +e.dataset.zat + ON.LEN - now; if (e.tagName === 'I') e.style.width = Math.round(Math.max(0, Math.min(1, 1 - left / ON.LEN)) * 100) + '%'; else e.textContent = left > 0 ? onMs(left) : '0:00'; }
 }
 function onGo(v) { ON.v = v; onRender(); if (v === 'pick') onPickList(); }
 function onlineBack() { if (ON.v === 'solo' || ON.v === 'teams') return onGo('cls'); if (ON.v === 'pick') return onGo('vs'); if (ON.v === 'vs' || ON.v === 'all') return onGo('vsh'); if (ON.v !== 'home') return onGo('home'); onUnsub(); ME.cuid ? openHome() : openPrivate(); }
@@ -532,7 +560,7 @@ function onRender() {
   } else {
     const k = onKey(ME.teacherId, ME.cls), off = x => (onMay(x) ? '' : '🔒 أوقفه معلمك'), vsT = R => '🔥 مباراة جارية: ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b);
     if (!onMay('on')) h = '<div class="card">🔒 أوقف معلمك وضع «أونلاين» الآن.</div>';
-    else if (v === 'home') { const vs = onGet(k, 'vs'), al = onGet(k, 'all'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? vsT(vs) : al ? '🏆 تحدٍّ شامل مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'صفّك ضد الصفوف الأخرى', "onGo('vsh')", off('vs'))}</div>`; }
+    else if (v === 'home') { const vs = onGet(k, 'vs'), al = onGet(k, 'all'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? vsT(vs) : al ? '🏆 تحدٍّ شامل مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'صفّك ضد الصفوف الأخرى', "onGo('vsh')", off('vs'))}</div>` + onOpenBox(); }
     else if (v === 'cls') { t = '🏫 تحدي الصف'; const c = s => { const R = onGet(k, s); return R ? `🟢 لعبة مفتوحة: ${onCars(R).length} لاعب` : ''; }; h = `<div class="ontiles">${onTile('👤', 'فردي', c('solo') || 'كل طالب لنفسه', "onGo('solo')", off('solo'))}${onTile('👥', 'فريقان', c('teams') || 'يوزَّع اللاعبون آلياً', "onGo('teams')", off('teams'))}</div>`; }
     else if (v === 'solo' || v === 'teams') { t = (v === 'solo' ? '👤 ' : '👥 ') + ON_KINDS[v]; const R = onGet(k, v);
       h = !onMay(v) ? '<div class="card">🔒 أوقف معلمك هذا النوع.</div>' : R ? onCard(R) : `<div class="card oncard"><p>لا توجد لعبة مفتوحة. تبدأ اللعبة حين يجتمع ${ON.MIN} لاعبين${v === 'teams' ? ' (3 على 3)' : ''}.</p>${v === 'solo' ? '<label class="onck"><input type="checkbox" id="onPriv" checked> السماح لطلاب الحسابات الخاصة بالمشاركة</label>' : ''}<button class="btn big alt" onclick="onNew('${v}')">➕ لعبة جديدة</button></div>`; }
@@ -551,6 +579,7 @@ function onRender() {
   }
   $('#onTitle').textContent = t; const ck = $('#onPriv') && !$('#onPriv').checked, pick = v === 'pick' && $('#onPick') && $('#onPick').innerHTML; if (pick && h.includes('id="onPick"')) return;
   if (B._h !== h || v === 'pick') { B._h = h; B.innerHTML = h; } if (ck && $('#onPriv')) $('#onPriv').checked = false;
+  onOpenTick();
 }
 /* الحساب الخاص يختار دروس لعبته بنفسه */
 async function onPickLs() {
@@ -629,16 +658,18 @@ async function onAllNew() {
 /* الصفحة الرئيسية للطالب: زر «أونلاين»، و«الصف … يتحداك!!!»، ولافتة التحدي الشامل المفتوح لشعب صفّه الدراسي */
 async function onHome() {
   const B = $('#onHome'); if (!B) return; B.innerHTML = ''; try { await onDb(); } catch (e) { return; }
-  (ON.hs || []).forEach(f => f()); ON.hs = []; let cfg; const W = {vs:{R:null, rs:[]}, all:{R:null, rs:[]}};
+  (ON.hs || []).forEach(f => f()); ON.hs = []; let cfg; const W = {solo:{R:null, rs:[]}, teams:{R:null, rs:[]}, vs:{R:null, rs:[]}, all:{R:null, rs:[]}};
   const draw = () => {
     if (!onAllow(cfg, ME.cuid, 'on')) { B.innerHTML = ''; return; } ON.cfg[ME.teacherId] = cfg;
     const k = onKey(ME.teacherId, ME.cls), may = onAllow(cfg, ME.cuid, 'vs'), vs = may && onAlive(W.vs.R) ? W.vs.R : null, al = may && onAlive(W.all.R) ? W.all.R : null, hit = vs && vs.meta.k.indexOf(k) === 1;
+    /* عدد الألعاب المفتوحة التي يستطيع دخولها الآن (في كل نوع سمح به معلمه) */
+    const nOpen = ON_SLOTS.filter(s => onAllow(cfg, ME.cuid, onPerm(s)) && onAlive(W[s].R)).length;
     B.innerHTML = (vs ? `<button class="onhit${hit ? '' : ' own'}" onclick="onHitGo(${A(vs.id)})"><span class="z">⚔️</span><b>${hit ? `الصف ${esc(vs.meta.names.a)} يتحداك!!!` : `مباراة صفّك مع ${esc(vs.meta.names.b)} جارية!`}</b><span class="g">${hit && !onSide(vs, 'b').length ? '🔥 اقبل التحدي' : '⚔️ ادخل المباراة'}</span></button>` : '') +
       (al ? `<button class="onhit all" onclick="onHitGo(${A(al.id)},'all')"><span class="z">🏆</span><b>تحدٍّ شامل بين شعب ${esc(gradeName(al.meta.grade || gradeOf(ME.cls)))} ${al.st && al.st.play ? 'جارٍ الآن' : 'مفتوح الآن'}!</b><span class="g">🏆 ادخل التحدي</span></button>` : '') +
-      `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>تسابق مع زملائك بالسيارات في أسئلة دروسك</small></button>`;
+      `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b>${nOpen ? `<i class="onpill">${onOpenN(nOpen)}</i>` : ''}<small>تسابق مع زملائك بالسيارات في أسئلة دروسك</small></button>`;
   };
   ON.hs.push(ON.db.on('cfg/' + ME.teacherId, v => { cfg = v; draw(); }));
-  for (const s of ['vs', 'all']) ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/${s}`, rid => { const w = W[s]; w.rs.forEach(f => f()); w.rs = []; w.R = rid ? {id:rid} : null; draw(); if (rid) { const X = w.R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); w.rs.push(f); ON.hs.push(f); } } }));
+  for (const s of ON_SLOTS) ON.hs.push(ON.db.on(`open/${onKey(ME.teacherId, ME.cls)}/${s}`, rid => { const w = W[s]; w.rs.forEach(f => f()); w.rs = []; w.R = rid ? {id:rid} : null; draw(); if (rid) { const X = w.R; for (const p of ['meta', 'players', 'st/play']) { const f = ON.db.on(`rooms/${rid}/${p}`, v => { if (p === 'st/play') X.st = {play:v}; else X[p] = v; draw(); }); w.rs.push(f); ON.hs.push(f); } } }));
 }
 async function onHitGo(rid, v) { await openOnline(v || 'vs'); onJoin(rid); }
 function onPrivHome() { const B = $('#onPriv0'); if (B) B.innerHTML = ME.cuid ? '' : `<button class="onbtn" onclick="openOnline()"><span>🎮</span><b>أونلاين</b><small>العب بالسيارات مع طلاب آخرين</small></button>`; }

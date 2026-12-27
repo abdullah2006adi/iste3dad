@@ -42,3 +42,20 @@
 
 #onFsTip{position:fixed;z-index:2147483000;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92vw,460px);max-height:94vh;overflow:auto;background:#1e1b4b;color:#fff;border:2px solid #fde047;border-radius:16px;padding:10px 16px;font-size:16px;line-height:1.65;text-align:right;direction:rtl;box-shadow:0 8px 24px #0008}
 #onFsTip b{font-size:18px;color:#fde047}#onFsTip ol{margin:4px 0 8px;padding-inline-start:22px}#onFsTip button{display:block;margin:0 auto;padding:6px 30px;border:0;border-radius:10px;background:#fde047;color:#1e1b4b;font-family:inherit;font-size:16px;font-weight:700}
+/* الألعاب المفتوحة الآن: العدد في شريط «أونلاين»، والبطاقات تحت زرَّي القسمين */
+.onbtn .onpill{font-style:normal;font-size:16px;font-weight:700;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);border-radius:999px;padding:3px 12px 3px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:7px}
+.onbtn .onpill::before,.onop-t i{content:"";width:10px;height:10px;border-radius:50%;background:#34d399;box-shadow:0 0 0 0 rgba(52,211,153,.7);animation:onpulse 1.6s ease-out infinite;display:inline-block;flex:none}
+@keyframes onpulse{to{box-shadow:0 0 0 9px rgba(52,211,153,0)}}
+@media(prefers-reduced-motion:reduce){.onbtn .onpill::before,.onop-t i{animation:none}}
+.onop-t{display:flex;align-items:center;gap:10px;margin:22px 0 12px;font-size:24px}
+.onops{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+#onBody .onop{margin:0;padding:16px;display:flex;flex-direction:column;gap:8px;text-align:start}
+.onop-h{font-size:24px;font-weight:800;line-height:1.3}
+.onop-s{font-size:18px;font-weight:700}.onop-s.go{color:#16a34a}.onop-s.wait{color:#d97706}.onop-s .onleft{direction:ltr;display:inline-block;font-variant-numeric:tabular-nums}
+.onop-b{height:8px;border-radius:99px;background:var(--line);overflow:hidden}.onop-b i{display:block;height:100%;border-radius:99px;background:#22c55e;transition:width .6s linear}.onop-b.wait i{background:#f59e0b}
+.onop-w{font-size:16px;color:var(--muted);line-height:1.6;min-height:2.6em}.onop-w b{color:var(--ink)}
+.onop .btn{margin-top:auto;width:100%}
+/* في الجوال: زرّا القسمين أصغر ومتجاوران */
+@media(max-width:640px){.ontiles{grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.ontile{padding:14px 8px;border-radius:18px;gap:2px}.ontile span{font-size:34px}.ontile b{font-size:20px}.ontile small{font-size:13px;line-height:1.4}
+  .onbtn{flex-wrap:wrap;gap:8px 12px;padding:12px 14px}.onbtn span{font-size:30px}.onbtn b{font-size:22px}.onbtn small{font-size:14px;margin-inline-start:0;flex-basis:100%}.onbtn .onpill{font-size:13px}
+  .onop-t{font-size:20px;margin:16px 0 10px}.onops{grid-template-columns:1fr}.onop-h{font-size:21px}}
