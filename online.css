@@ -59,3 +59,9 @@
 @media(max-width:640px){.ontiles{grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.ontile{padding:14px 8px;border-radius:18px;gap:2px}.ontile span{font-size:34px}.ontile b{font-size:20px}.ontile small{font-size:13px;line-height:1.4}
   .onbtn{flex-wrap:wrap;gap:8px 12px;padding:12px 14px}.onbtn span{font-size:30px}.onbtn b{font-size:22px}.onbtn small{font-size:14px;margin-inline-start:0;flex-basis:100%}.onbtn .onpill{font-size:13px}
   .onop-t{font-size:20px;margin:16px 0 10px}.onops{grid-template-columns:1fr}.onop-h{font-size:21px}}
+/* لاعب الأسبوع: تحت زرَّي القسمين في صفحة الأونلاين */
+.onwk{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 6px}
+.onwk-c{flex:1 1 300px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px;border-radius:16px;border:2px solid var(--line);background:var(--surface);font-size:18px;font-weight:700;line-height:1.5}
+.onwk-c.g{border-color:#f59e0b;background:linear-gradient(135deg,rgba(245,158,11,.2),rgba(245,158,11,.05))}
+.onwk-c b{font-size:20px}.onwk-c i{font-style:normal;font-weight:700;color:var(--muted);font-size:16px;margin-inline-start:auto}
+@media(max-width:640px){.onwk-c{font-size:15px;padding:8px 12px;flex-basis:100%;gap:4px 8px}.onwk-c b{font-size:17px}.onwk-c i{font-size:14px;margin-inline-start:0}}

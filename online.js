@@ -293,7 +293,7 @@ function onBar(X, N, play) {
 const onWho = X => onFrame({k:'who', list:onCars(X).filter(p => p.u !== ME.uid).map(p => ({u:p.u, n:p.n, t:p.tm}))});
 function onMore() { if (ON.room) { ON.room.show = !ON.room.show; onTick(ON.room); } }
 async function onLeave(quiet, msg) {
-  onFull(false);
+  onFull(false); if (ON.wkq && ON.wkq.q > 0) onWkPut();
   const X = ON.room; if (!X) return; ON.room = null; X.off.forEach(f => f()); onMicOff(X); clearInterval(X.iv); clearInterval(X.qi);
   Object.values(X.mesh).forEach(c => { try { c.pc.close(); } catch (e) {} if (c.au) c.au.remove(); });
   onFrPark(); if (msg) toast(msg, 4000);
@@ -315,6 +315,7 @@ addEventListener('message', async e => {
   /* اللعبة جاهزة للرسائل: إن كان صاحبها في لعبة أُبلغت بها، وإن كان قد خرج قبل اكتمال تحميلها وقفت تنتظر التالية */
   if (d.k === 'ready') { if (!ON.fr.live) return; ON.fr.ready = true; ON.fr.park = !!d.park; ON.fr.menu = !!d.menu;   /* menu: للعبة زر قائمة فيه «اللاعبون» و«الخروج»، فلا حاجة إلى شريطنا فوقها أثناء اللعب */ if (X) { onMicOff(X); onFrInit(X); } else onFrPark(); return; }   /* لعبة فُتحت من جديد وسط اللعبة تبدأ ومايكها مغلق */
   if (d.k === 'lost') { if (!X) onFrFree(); return; }
+  if (d.k === 'err' || d.k === 'tel') { onRep(d, f); return; }   /* سجل أخطاء اللعبة وقياس جهازها (البندان 20 و23): لا يحتاجان لعبة مفتوحة */
   if (!X) return; X.ack = true;
   if (d.k === 'zones') { X.zones = d.list || []; X.spots = d.spots || []; onQuiz(X); }
   else if (d.k === 'ans') onAns(X, d).catch(er => console.warn('ans', er));
@@ -332,6 +333,23 @@ addEventListener('message', async e => {
       if (to.length && ok.length && to.length <= ok.length && (X.fn = (X.fn || 0) + 1) % 2) for (const u of to) { const no = (X.nofw = X.nofw || {})[u] || {}, h = ok.find(k => !(no[k] > Date.now())); if (h) try { X.mesh[h].dc.send(JSON.stringify({fw:u, m:bin && bin.has(u) ? {u:ME.uid, b64:btoa(String.fromCharCode(...new Uint8Array(d.b)))} : d.m})); } catch (er) {} } }
   }
 });
+/* ---------- سجل أخطاء اللعبة وقياس الأجهزة (البندان 20 و23) ----------
+   اللعبة في إطارها تبلّغ المنصة بالخطأ (k:'err') وبقياس جهازها (k:'tel')، والمنصة تكتبهما في القاعدة بلا اسم ولا معرّف طالب:
+   err/<النسخة>/<بصمة الخطأ>/<معرّف الجهاز> = {m الرسالة, s مكانها, d نوع الجهاز, c حال اللعبة, at}: الخطأ نفسه يُكتب مرة واحدة من كل جهاز (القواعد ترفض الثانية).
+   tel/<النسخة>/<معرّف الجهاز> = {d نوع الجهاز, ld زمن التحميل بالثواني, fps السلاسة, lo أضعف اللحظات, q الجودة, c, at}: مرة واحدة من كل جهاز مع كل نسخة.
+   معرّف الجهاز رقم عشوائي تحفظه اللعبة في جهازها. يقرؤهما المدير وحده (تبويب «أخطاء اللعبة والقياس» في صفحة الأونلاين). وتردّ المنصة على اللعبة بأنه كُتب (repok) فلا تعيده */
+const onKeyS = (v, n) => String(v == null ? '' : v).replace(/[^0-9A-Za-z_-]/g, '').slice(0, n), onStr = (v, n) => String(v == null ? '' : v).replace(/\s*[\r\n]+\s*/g, ' | ').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n);
+const onHash = t => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) >>> 0; return h.toString(36); };
+async function onRep(d, f) {
+  try {
+    if (!ME || !ME.uid) return; const db = await onDb(), v = onKeyS(d.v, 12), dev = onKeyS(d.dev, 20); if (!v || !dev) return;
+    let p, o;
+    if (d.k === 'err') { const m = onStr(d.m, 380); if (!m) return; p = `err/${v}/${onKeyS(d.h, 16) || onHash(m)}/${dev}`; o = {m, d:onStr(d.d, 280) || '?', at:db.stamp}; const st = onStr(d.s, 880), c = onStr(d.c, 180); if (st) o.s = st; if (c) o.c = c; }
+    else { p = `tel/${v}/${dev}`; o = {d:onStr(d.d, 280) || '?', at:db.stamp}; for (const k of ['ld', 'fps', 'lo']) if (d[k] != null && isFinite(+d[k]) && +d[k] >= 0) o[k] = Math.min(100000, Math.round(+d[k] * 10) / 10); const q = onStr(d.q, 60), c = onStr(d.c, 180); if (q) o.q = q; if (c) o.c = c; }
+    let done = true; try { await db.set(p, o); } catch (e) { done = /permission/i.test(String((e && (e.code || e.message)) || e)); }   /* مرفوض لأنه مكتوب من قبل: كأنه كُتب */
+    if (done && f && f.contentWindow) f.contentWindow.postMessage({k:'repok', t:d.k, h:d.h || ''}, '*');
+  } catch (e) { console.warn('rep', e); }
+}
 /* حجز السيارة ولونها ذرّياً: لا يتشابه اثنان ولو اختارا في اللحظة نفسها */
 async function onPick(X, m) {
   const k = m.c + '_' + (m.col | 0); if (k === X.pick) return; X.want = k; const p = `rooms/${X.id}/picks/`;
@@ -394,12 +412,29 @@ async function onAns(X, d) {
 const ON_PT = {ok:10, gold:50, run:5, more:50};
 const onPts = v => (v ? (v.p != null ? +v.p || 0 : (v.c || 0) * ON_PT.ok) : 0);   /* نقاط نتيجة: المكتوبة، ولمن كتبتها صفحة أقدم (بلا نقاط) كل إجابة صحيحة بعشر */
 /* سجل المعلم يحفظ مع عدد الصحيحة والخاطئة نقاط الطالب في جلسته كلها (p: تُجمع عبر الجولات)، فنتيجة اللعبة فيه بالنقاط التي رآها الطلاب */
-function onLogPts(X, gain) { if (!X.lg || !(gain > 0)) return; X.pn = (X.pn || 0) + gain; ON.db.set(X.lg + '/p', X.pn).catch(() => {}); }
+function onLogPts(X, gain) { if (!(gain > 0)) return; onWkAdd(gain); if (!X.lg) return; X.pn = (X.pn || 0) + gain; ON.db.set(X.lg + '/p', X.pn).catch(() => {}); }
 function onScore(v, X, g, add) {
   const o = v || {}; let c = o.c || 0, w = o.w || 0, s = o.s || 0, p = onPts(v) + (add || 0);
   if (g > 0) { c++; p += g; if (++s >= ON_PT.run) { s = 0; p += ON_PT.more; } } else if (g < 0) { w++; s = 0; }
   return {n:X.me.n, tm:X.me.tm || '', c, w, s, p};
 }
+/* ---------- لاعب الأسبوع (من قرار البند 40) ----------
+   نقاط الطالب في ألعاب الأونلاين كلها تُجمع له عند شعبته أسبوعاً بأسبوع (من الأحد إلى السبت بتوقيت قطر):
+   wk/<مفتاح الشعبة>/<تاريخ أحد الأسبوع>/<معرّف دخوله> = {n اسمه, u معرّفه في صفه, p نقاطه, t وقت آخر زيادة}. يكتب كل طالب خانته هو فقط (قواعد القاعدة)،
+   وزياداته تُجمع ثلاث ثوانٍ ثم تُكتب مرة واحدة. في صفحة الأونلاين: «لاعب الأسبوع الماضي» صاحب أكثر نقاطه، و«متصدر هذا الأسبوع» حتى الآن. عند التعادل يتقدم من بلغ نقاطه أولاً */
+const onWeek = (t, back) => { const d = new Date(t + 3 * 3600000); d.setUTCDate(d.getUTCDate() - d.getUTCDay() - 7 * (back || 0)); return d.toISOString().slice(0, 10).replace(/-/g, ''); };
+function onWkAdd(gain) { if (!ON.db || !ME || ME.role !== 'student' || !ME.cuid || !(gain > 0)) return; const W = ON.wkq || (ON.wkq = {q:0, t:0}); W.q += gain; if (!W.t) W.t = setTimeout(onWkPut, 3000); }
+async function onWkPut() {
+  const W = ON.wkq; if (!W) return; clearTimeout(W.t); W.t = 0; const q = W.q; if (!(q > 0) || !ON.db || !ME || !ME.cuid) return; W.q = 0;
+  const n = String(ME.cname || ME.name || '').trim().slice(0, 70);
+  try { const r = await ON.db.tx(`wk/${onKey(ME.teacherId, ME.cls)}/${onWeek(ON.db.now())}/${ME.uid}`, v => ({n, u:ME.cuid, p:Math.min(9999999, ((v && +v.p) || 0) + q), t:ON.db.now()})); if (!r.ok) throw new Error('wk'); }
+  catch (e) { W.q += q; if (!W.t) W.t = setTimeout(onWkPut, 20000); }   /* لم تُكتب (انقطاع مثلاً): تبقى في الانتظار وتُعاد المحاولة */
+}
+addEventListener('pagehide', () => { if (ON.wkq && ON.wkq.q > 0) onWkPut(); });
+/* صاحب أكثر النقاط في أسبوع: خانات الطالب الواحد (إن دخل بحسابين) تُجمع بمعرّفه في صفه */
+const onWkTop = W => { const M = {}; for (const id in W || {}) { const v = W[id]; if (!v || !(+v.p > 0)) continue; const m = M[v.u || id] || (M[v.u || id] = {n:'', p:0, t:0}); m.p += +v.p; m.t = Math.max(m.t, +v.t || 0); if (v.n) m.n = String(v.n); } return Object.values(M).sort((a, b) => b.p - a.p || a.t - b.t)[0] || null; };
+const onWkPts = p => (p >= 1000 ? p.toLocaleString('en-US') + ' نقطة' : onNum(p, 'نقطة واحدة', 'نقطتان', 'نقاط', 'نقطة'));
+const onWkBox = () => { const W = ON.wk || {}, a = onWkTop(W.last), b = onWkTop(W.now), c = (ic, t, x, g) => `<span class="onwk-c${g ? ' g' : ''}">${ic} ${t}: <b>${esc(x.n)}</b> <i>${onWkPts(x.p)}</i></span>`; return a || b ? `<div class="onwk">${a ? c('🏆', 'لاعب الأسبوع الماضي', a, 1) : ''}${b ? c('⭐', 'متصدر هذا الأسبوع', b) : ''}</div>` : ''; };
 /* ---------- القطع المبعثرة (البند 40): خمس قطع في الخريطة كلها، على كل قطعة رقمها من 1 إلى 10 وهو نقاطها، ومن سبق إليها أخذها وحده. إذا أُخذت كلها ظهرت خمس جديدة.
    في st/pc: k رقم المجموعة · L القطع [[النقاط, x, y, z]…] · t من أخذ كل قطعة {p0:{u,n}…}. الأماكن من اللعبة (spots مع المناطق): أماكن تصل إليها السيارة ---------- */
 const ON_PCW = [25, 19, 14.4, 11, 8.33, 6.27, 4.71, 3.54, 2.66, 2];   /* كم مرة يأتي كل رقم: الواحد نحو مرة في كل أربع، والخمسة مرة في كل اثنتي عشرة، والعشرة مرة في كل خمسين (القائمة نفسها في اللعبة: PCW في 25c-pieces.js) */
@@ -511,7 +546,8 @@ async function openOnline(v) {
   try { await onDb(); } catch (e) { console.error(e); $('#onBody').innerHTML = '<div class="card">تعذّر الاتصال. تأكّد من الإنترنت ثم حاول مرة أخرى.</div>'; return; }
   onUnsub(); const R = () => { if (curScreen() === 'scrOnline') onRender(); };
   if (ON.priv = !ME.cuid) { onSub('pub', v => { ON.pub = v || {}; for (const r in ON.pub) onWatchRoom(r, R); R(); }); }
-  else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ON_SLOTS) onWatch(k, s, R); }
+  else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ON_SLOTS) onWatch(k, s, R);
+    ON.wk = {}; onSub(`wk/${k}/${onWeek(ON.db.now())}`, v => { ON.wk.now = v; R(); }); onSub(`wk/${k}/${onWeek(ON.db.now(), 1)}`, v => { ON.wk.last = v; R(); }); }
   clearInterval(ON.iv); ON.iv = setInterval(() => { if (curScreen() === 'scrOnline') R(); else clearInterval(ON.iv); }, 5000);
   clearInterval(ON.iv1); ON.iv1 = setInterval(() => { if (curScreen() === 'scrOnline') onOpenTick(); else clearInterval(ON.iv1); }, 1000);
 }
@@ -560,7 +596,7 @@ function onRender() {
   } else {
     const k = onKey(ME.teacherId, ME.cls), off = x => (onMay(x) ? '' : '🔒 أوقفه معلمك'), vsT = R => '🔥 مباراة جارية: ' + esc(R.meta.names.a) + ' × ' + esc(R.meta.names.b);
     if (!onMay('on')) h = '<div class="card">🔒 أوقف معلمك وضع «أونلاين» الآن.</div>';
-    else if (v === 'home') { const vs = onGet(k, 'vs'), al = onGet(k, 'all'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? vsT(vs) : al ? '🏆 تحدٍّ شامل مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'صفّك ضد الصفوف الأخرى', "onGo('vsh')", off('vs'))}</div>` + onOpenBox(); }
+    else if (v === 'home') { const vs = onGet(k, 'vs'), al = onGet(k, 'all'); h = `<div class="ontiles">${onTile('🏫', 'تحدي الصف', 'أنت وزملاؤك في ' + esc(ME.cls), "onGo('cls')", !onMay('solo') && !onMay('teams') ? off('solo') : '')}${onTile('⚔️', 'تحدي الصفوف', vs ? vsT(vs) : al ? '🏆 تحدٍّ شامل مفتوح: ' + onNum(onCars(al).length, 'لاعب واحد', 'لاعبان', 'لاعبين', 'لاعباً') : 'صفّك ضد الصفوف الأخرى', "onGo('vsh')", off('vs'))}</div>` + onWkBox() + onOpenBox(); }
     else if (v === 'cls') { t = '🏫 تحدي الصف'; const c = s => { const R = onGet(k, s); return R ? `🟢 لعبة مفتوحة: ${onCars(R).length} لاعب` : ''; }; h = `<div class="ontiles">${onTile('👤', 'فردي', c('solo') || 'كل طالب لنفسه', "onGo('solo')", off('solo'))}${onTile('👥', 'فريقان', c('teams') || 'يوزَّع اللاعبون آلياً', "onGo('teams')", off('teams'))}</div>`; }
     else if (v === 'solo' || v === 'teams') { t = (v === 'solo' ? '👤 ' : '👥 ') + ON_KINDS[v]; const R = onGet(k, v);
       h = !onMay(v) ? '<div class="card">🔒 أوقف معلمك هذا النوع.</div>' : R ? onCard(R) : `<div class="card oncard"><p>لا توجد لعبة مفتوحة. تبدأ اللعبة حين يجتمع ${ON.MIN} لاعبين${v === 'teams' ? ' (3 على 3)' : ''}.</p>${v === 'solo' ? '<label class="onck"><input type="checkbox" id="onPriv" checked> السماح لطلاب الحسابات الخاصة بالمشاركة</label>' : ''}<button class="btn big alt" onclick="onNew('${v}')">➕ لعبة جديدة</button></div>`; }
@@ -690,9 +726,9 @@ async function onDirSync() {
   } catch (e) { console.warn('dir', e); }
 }
 function onTRender(force) {
-  const B = $('#onT'); if (!B) return; if (!force && (ON.tv === 'log' || ON.tv === 'stat')) return; if (!force && B.contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName)) return;
+  const B = $('#onT'); if (!B) return; if (!force && (ON.tv === 'log' || ON.tv === 'stat' || ON.tv === 'err')) return; if (!force && B.contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName)) return;
   const tab = (k, t) => `<button class="${ON.tv === k ? 'on' : ''}" onclick="ON.tv='${k}';onTRender(true)">${t}</button>`;
-  B.innerHTML = `<div class="subtabs">${tab('games', '🎮 الألعاب')}${tab('log', '📋 سجل اللعب')}${tab('cfg', '⚙️ تخصيص خيارات الأونلاين')}${isAdmin() ? tab('stat', '📊 إحصائيات أونلاين') : ''}</div>` + (ON.tv === 'games' ? onTGames() : ON.tv === 'cfg' ? onTCfg() : onLogView());
+  B.innerHTML = `<div class="subtabs">${tab('games', '🎮 الألعاب')}${tab('log', '📋 سجل اللعب')}${tab('cfg', '⚙️ تخصيص خيارات الأونلاين')}${isAdmin() ? tab('stat', '📊 إحصائيات أونلاين') + tab('err', '🛠️ أخطاء اللعبة والقياس') : ''}</div>` + (ON.tv === 'games' ? onTGames() : ON.tv === 'cfg' ? onTCfg() : ON.tv === 'err' ? (isAdmin() ? onErrView() : '') : onLogView());
   if (ON.tv === 'cfg' && ON.tc === 'st' && !ON.pts) { ON.pts = {}; computeRows([]).then(L => { L.forEach(r => { ON.pts[r.uid] = r.total; }); onTRender(true); }).catch(e => console.error(e)); }
 }
 function onTGames() {
@@ -788,6 +824,23 @@ const onRngTxt = () => (ON_RNG.find(x => x[0] === ON.rng) || ON_RNG[0])[1];
 const onTbl = (H, R, n) => (R.length ? `<div class="tbl-scroll"><table class="onst"><tr><th>#</th>${H.map(h => `<th>${h}</th>`).join('')}</tr>${R.slice(0, n || 300).map((r, i) => `<tr><td>${i + 1}</td>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>${R.length > (n || 300) ? `<p class="note">يظهر أحدث ${n || 300} من ${R.length}. اختر فترة أقصر لترى الباقي.</p>` : ''}` : '<p>لا يوجد لعب مسجَّل في هذه الفترة.</p>');
 const onEnd = (v, t) => (v.live ? '<span class="chip done">🟢 الآن</span>' : t ? fmtDate(t) : '—');
 const onSchT = x => esc(x || 'غير محددة');
+/* ---- المدير: أخطاء اللعبة وقياس الأجهزة (البندان 20 و23) — تُقرأ عند فتح التبويب وبزر «تحديث» ---- */
+async function onErrLoad() { ON.ER = null; onTRender(true); try { const [e, t] = await Promise.all([ON.db.get('err'), ON.db.get('tel')]); ON.ER = {e:e || {}, t:t || {}}; } catch (x) { console.error(x); ON.ER = {fail:1}; } if (ON.tv === 'err') onTRender(true); }
+const onMed = a => { a = a.filter(x => x != null && isFinite(x)).sort((x, y) => x - y); return a.length ? a[Math.floor((a.length - 1) / 2)] : null; };
+function onErrView() {
+  if (ON.ER === undefined) { ON.ER = null; setTimeout(onErrLoad, 0); } const D = ON.ER, top = '<div class="row" style="justify-content:space-between;align-items:center;margin:10px 0"><h3 style="margin:0">🛠️ أخطاء اللعبة وقياس الأجهزة</h3><button class="btn sm" onclick="onErrLoad()">🔄 تحديث</button></div>';
+  if (!D) return top + '<p>⏳ جارٍ التحميل…</p>'; if (D.fail) return top + '<div class="card">تعذّرت القراءة. حاول مرة أخرى.</div>';
+  const vs = [...new Set([...Object.keys(D.e), ...Object.keys(D.t)])].sort((a, b) => (+b || 0) - (+a || 0) || (a < b ? 1 : -1)), note = 'تُكتب هنا حين يلعب الطلاب من المنصة: كل خطأ مرة واحدة من كل جهاز، وقياس واحد من كل جهاز مع كل نسخة جديدة. لا أسماء ولا حسابات: نوع الجهاز فقط.';
+  if (!vs.length) return top + `<div class="card">✅ لا أخطاء ولا قياسات حتى الآن.</div><p class="note">${note}</p>`;
+  const v = vs.includes(ON.erV) ? ON.erV : vs[0], E = D.e[v] || {}, T = Object.values(D.t[v] || {}).filter(x => x && x.d), ltr = (t, sm) => `<span dir="ltr" style="display:inline-block;text-align:left;unicode-bidi:plaintext;${sm ? 'font-size:13px;color:var(--muted)' : ''}">${esc(t)}</span>`;
+  const R = Object.values(E).map(H => { const L = Object.values(H || {}).filter(x => x && x.m), a = L[0] || {}; return {m:a.m || '', s:a.s || '', n:L.length, D:[...new Set(L.map(x => x.d))], C:[...new Set(L.map(x => x.c).filter(Boolean))], at:Math.max(0, ...L.map(x => +x.at || 0))}; }).filter(r => r.n).sort((a, b) => b.n - a.n || b.at - a.at);
+  const fps = T.map(x => x.fps), box = (n, t) => `<div class="onbox"><b>${n}</b><small>${t}</small></div>`, num = (x, u) => (x == null ? '—' : x + (u || ''));
+  let h = top + `<div class="subtabs">${vs.map(x => `<button class="${x === v ? 'on' : ''}" onclick="ON.erV='${esc(x)}';onTRender(true)">النسخة ${esc(x)}</button>`).join('')}</div>`;
+  h += `<h3>الأخطاء في النسخة ${esc(v)}</h3>` + (R.length ? onTbl(['الخطأ', 'حال اللعبة عنده', 'عدد الأجهزة', 'الأجهزة', 'آخر مرة'], R.map(r => [ltr(r.m) + (r.s ? '<br>' + ltr(r.s, 1) : ''), esc(r.C.slice(0, 3).join(' ، ') || '—'), `<b>${r.n}</b>`, r.D.slice(0, 4).map(x => ltr(x, 1)).join('<br>') + (r.D.length > 4 ? `<br><small>و${r.D.length - 4} غيرها</small>` : ''), r.at ? fmtDate(r.at) : '—']), 200) : '<div class="card">✅ لا أخطاء في هذه النسخة.</div>');
+  h += `<h3>قياس الأجهزة في النسخة ${esc(v)}</h3>` + (T.length ? `<div class="onboxes">${box(T.length, 'جهازاً أرسل قياسه')}${box(num(onMed(fps)), 'السلاسة الوسطى (لقطة في الثانية)')}${box(T.filter(x => x.fps != null && x.fps < 30).length, 'أجهزة دون 30 لقطة (ضعيفة)')}${box(num(onMed(T.map(x => x.ld)), ' ث'), 'زمن التحميل الأوسط')}</div><p class="note">السلاسة: عدد اللقطات التي ترسمها اللعبة في الثانية (60 ممتاز، ودون 30 متقطع). «أضعف اللحظات»: السلاسة في أبطأ جزء من عشرين من اللعب. الأضعف في أعلى الجدول.</p>`
+    + onTbl(['نوع الجهاز', 'السلاسة', 'أضعف اللحظات', 'زمن التحميل', 'الجودة', 'حال اللعبة', 'الوقت'], T.sort((a, b) => (a.fps == null ? 1e9 : a.fps) - (b.fps == null ? 1e9 : b.fps)).map(x => [ltr(x.d, 1), `<b>${num(x.fps)}</b>`, num(x.lo), num(x.ld, ' ث'), esc(x.q || '—'), esc(x.c || '—'), x.at ? fmtDate(x.at) : '—']), 400) : '<div class="card">لم يرسل جهاز قياسه في هذه النسخة بعد.</div>');
+  return h + `<p class="note">${note}</p>`;
+}
 /* ---- المدير ---- */
 const onRowsP = S => onTbl(['الاسم', 'المدرسة', 'الشعبة', 'نوع اللعبة', 'دخل', 'خرج', 'مدة اللعب', '✅', '❌'], S.map(v => [`<b>${esc(v.n)}</b>${v.t ? ' <small>(معلم' + (v.w0 ? '، مشاهدة' : '') + ')</small>' : v.pv ? ' <small>(حساب خاص)</small>' : ''}`, onSchT(v.sch), esc(v.cls || '—'), esc(onKind(v.g)), fmtDate(v.in), onEnd(v, v.end), v.play ? onDur(v.play) : 'انتظار فقط', v.w0 ? '—' : v.c || 0, v.w0 ? '—' : v.w || 0]));
 const onRowsG = L => onTbl(['النوع', 'المدرسة', 'الشعبة', 'فتحها', 'فُتحت', 'انتهت', 'مدة اللعب', 'عدد من دخل'], L.map(g => [`<b>${esc(onKind(g))}</b>`, onSchT(g.sch), esc(onClsTxt(g) || '—'), esc(g.byN || ''), fmtDate(g.at), g.S.length ? onEnd(g, g.end) : 'لم يدخلها أحد', g.play ? onDur(g.play) : g.S.length ? 'لم تبدأ' : '—', g.cnt]));
