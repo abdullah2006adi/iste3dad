@@ -451,8 +451,10 @@ async function onWkPut() {
 addEventListener('pagehide', () => { if (ON.wkq && ON.wkq.q > 0) onWkPut(); });
 /* صاحب أكثر النقاط في أسبوع: خانات الطالب الواحد (إن دخل بحسابين) تُجمع بمعرّفه في صفه */
 const onWkTop = W => { const M = {}; for (const id in W || {}) { const v = W[id]; if (!v || !(+v.p > 0)) continue; const m = M[v.u || id] || (M[v.u || id] = {n:'', p:0, t:0}); m.p += +v.p; m.t = Math.max(m.t, +v.t || 0); if (v.n) m.n = String(v.n); } return Object.values(M).sort((a, b) => b.p - a.p || a.t - b.t)[0] || null; };
+/* ما مسحه المعلم من نقاط الأسبوع لا يُحذف من القاعدة، بل يُطرح مما يُعرض: cfg/<المعلم>/wz/<مفتاح الشعبة> = {t وقت آخر تصفير كامل، w:{أسبوع:{خانة: نقاط ممسوحة}}} */
+const onWkNet = (W, z) => { if (!W || !z) return W; const R = {}; for (const id in W) R[id] = W[id] && z[id] ? Object.assign({}, W[id], {p:(+W[id].p || 0) - z[id]}) : W[id]; return R; };
 const onWkPts = p => (p >= 1000 ? p.toLocaleString('en-US') + ' نقطة' : onNum(p, 'نقطة واحدة', 'نقطتان', 'نقاط', 'نقطة'));
-const onWkBox = () => { const W = ON.wk || {}, a = onWkTop(W.last), b = onWkTop(W.now), c = (ic, t, x, g) => `<span class="onwk-c${g ? ' g' : ''}">${ic} ${t}: <b>${esc(x.n)}</b> <i>${onWkPts(x.p)}</i></span>`; return a || b ? `<div class="onwk">${a ? c('🏆', 'لاعب الأسبوع الماضي', a, 1) : ''}${b ? c('⭐', 'متصدر هذا الأسبوع', b) : ''}</div>` : ''; };
+const onWkBox = () => { const W = ON.wk || {}, cf = ON.cfg[ME.teacherId]; if (cf === undefined) return ''; const z = (((cf || {}).wz || {})[onKey(ME.teacherId, ME.cls)] || {}).w || {}, a = onWkTop(onWkNet(W.last, z[W.kl])), b = onWkTop(onWkNet(W.now, z[W.kn])), c = (ic, t, x, g) => `<span class="onwk-c${g ? ' g' : ''}">${ic} ${t}: <b>${esc(x.n)}</b> <i>${onWkPts(x.p)}</i></span>`; return a || b ? `<div class="onwk">${a ? c('🏆', 'لاعب الأسبوع الماضي', a, 1) : ''}${b ? c('⭐', 'متصدر هذا الأسبوع', b) : ''}</div>` : ''; };
 /* ---------- القطع المبعثرة (البند 40): خمس قطع في الخريطة كلها، على كل قطعة رقمها من 1 إلى 10 وهو نقاطها، ومن سبق إليها أخذها وحده. إذا أُخذت كلها ظهرت خمس جديدة.
    في st/pc: k رقم المجموعة · L القطع [[النقاط, x, y, z]…] · t من أخذ كل قطعة {p0:{u,n}…}. الأماكن من اللعبة (spots مع المناطق): أماكن تصل إليها السيارة ---------- */
 const ON_PCW = [25, 19, 14.4, 11, 8.33, 6.27, 4.71, 3.54, 2.66, 2];   /* كم مرة يأتي كل رقم: الواحد نحو مرة في كل أربع، والخمسة مرة في كل اثنتي عشرة، والعشرة مرة في كل خمسين (القائمة نفسها في اللعبة: PCW في 25c-pieces.js) */
@@ -699,7 +701,7 @@ async function openOnline(v) {
   onUnsub(); const R = () => { if (curScreen() === 'scrOnline') onRender(); };
   if (ON.priv = !ME.cuid) { onSub('pub', v => { ON.pub = v || {}; for (const r in ON.pub) onWatchRoom(r, R); R(); }); }
   else { const k = onKey(ME.teacherId, ME.cls); onSub('cfg/' + ME.teacherId, v => { ON.cfg[ME.teacherId] = v; R(); }); for (const s of ON_SLOTS) onWatch(k, s, R);
-    ON.wk = {}; onSub(`wk/${k}/${onWeek(ON.db.now())}`, v => { ON.wk.now = v; R(); }); onSub(`wk/${k}/${onWeek(ON.db.now(), 1)}`, v => { ON.wk.last = v; R(); }); }
+    ON.wk = {kn:onWeek(ON.db.now()), kl:onWeek(ON.db.now(), 1)}; onSub(`wk/${k}/${ON.wk.kn}`, v => { ON.wk.now = v; R(); }); onSub(`wk/${k}/${ON.wk.kl}`, v => { ON.wk.last = v; R(); }); }
   clearInterval(ON.iv); ON.iv = setInterval(() => { if (curScreen() === 'scrOnline') R(); else clearInterval(ON.iv); }, 5000);
   clearInterval(ON.iv1); ON.iv1 = setInterval(() => { if (curScreen() === 'scrOnline') onOpenTick(); else clearInterval(ON.iv1); }, 1000);
 }
@@ -983,10 +985,12 @@ const onDays = r => { const n = +r, now = ON.db.now(), D = 86400000; return n ==
 /* شامل: الشعب التي دخل منها لاعبون (لا كل شعب المجموعة) */
 const onClsTxt = g => (g.type === 'vs' ? (g.cls || []).join(' × ') : g.type === 'all' ? [...new Set((g.PL || []).map(x => (g.tn || {})[x.tm]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar', {numeric:true})).join('، ') || 'شعب ' + gradeName(g.grade || '') : (g.cls || []).join('، '));
 /* تحميل الفترة: المدير كل المنصة، والمعلم ألعاب شعبه وحدها. ثم تُحسب المدد: مدة اللعب = ما كان فيه والجولة جارية */
+/* السجل سجلي: للمعلم في حسابه، وللمدير في شعبه هو. أما إذا فتح المدير حساب معلم آخر فيرى كل الألعاب، ومنها ما مسحه ذلك المعلم */
+const onLogMine = () => !isAdmin() || TD.view === ME.uid;
 async function onLogLoad() {
   const adm = ON.tv === 'stat', tid = TD.view, r = ON.rng || '0', id = [adm, tid, r].join(); ON.lgB = id; ON.LG = null; onTRender(true);
   try {
-    const T = onDays(r), days = T.map(onDay), first = onDay(Math.min(...T) - 86400000), all = days.concat(first), G = [], on = await ON.db.get('on').catch(() => null) || {}, lg = adm ? null : await ON.db.get(`cfg/${tid}/lg`); ON.now = Object.keys(on).length;
+    const T = onDays(r), days = T.map(onDay), first = onDay(Math.min(...T) - 86400000), all = days.concat(first), G = [], on = await ON.db.get('on').catch(() => null) || {}, lg = adm || !onLogMine() ? null : await ON.db.get(`cfg/${tid}/lg`); ON.now = Object.keys(on).length;
     await Promise.all(all.map(async d => {
       if (adm) { const o = await ON.db.get('log/' + d) || {}; for (const k in o) G.push(Object.assign({id:k, day:d}, o[k])); }
       else { const ix = await ON.db.get(`logt/${tid}/${d}`) || {}; await Promise.all(Object.keys(ix).filter(k => !onLgHid(lg, k)).map(async k => { const o = await ON.db.get(`log/${d}/${k}`).catch(() => null); if (o && !onLgHid(lg, k, o.g && o.g.at)) G.push(Object.assign({id:k, day:d}, o)); })); }
@@ -1010,7 +1014,7 @@ async function onLogLoad() {
 function onLogView() {
   const adm = ON.tv === 'stat', r = ON.rng = ON.rng || '0', id = [adm, TD.view, r].join(), D = ON.LG && ON.LG.id === id ? ON.LG : null; if (!D && ON.lgB !== id) setTimeout(onLogLoad, 0);
   const chips = (L, cur, f) => `<div class="gchips">${L.map(([k, t]) => `<button class="gchip${k === cur ? ' on' : ''}" onclick="${f}('${k}')">${t}</button>`).join('')}</div>`;
-  const top = chips(ON_RNG, r, 'onRng') + `<div class="row" style="margin:6px 0"><button class="btn sm ghost" onclick="onLogLoad()">🔄 تحديث</button>${adm ? '' : `<button class="btn sm red" onclick="onLogClear()">🗑 حذف السجل وتصفير الأرقام</button><button class="btn sm red" onclick="onWkClear()">🗑 تصفير نقاط لاعب الأسبوع</button>`}</div>`;
+  const top = chips(ON_RNG, r, 'onRng') + `<div class="row" style="margin:6px 0"><button class="btn sm ghost" onclick="onLogLoad()">🔄 تحديث</button>${adm ? '<button class="btn sm red" onclick="onAllClear()">🗑 حذف جميع بيانات الأونلاين</button>' : !onLogMine() ? '' : `<button class="btn sm red" onclick="onLogClear()">🗑 حذف السجل وتصفير الأرقام</button><button class="btn sm red" onclick="onWkClear()">🗑 تصفير نقاط لاعب الأسبوع</button>`}</div>`;
   if (!D) return top + '<p>⏳ جارٍ التحميل…</p>'; if (D.err) return top + `<p>تعذّر التحميل: ${esc(D.err)}</p>`;
   return top + (adm ? onStatView(D.L, chips) : onTLogView(D.L, chips));
 }
@@ -1054,35 +1058,73 @@ function onStatView(L, chips) {
 }
 /* ---- المعلم: حذف سجله وتصفير أرقامه ----
    ما حذفه المعلم من سجله يُكتب في خياراته: cfg/<المعلم>/lg = {t: كل ما فُتح حتى هذا الوقت محذوف، k: {لعبة كانت جارية حينها: تبقى}، x: {لعبة حُذفت وحدها: وقتها}}،
-   فلا تظهر في سجله ولا تُحسب في أرقام طلابه عنده (كلها تُحسب من ألعاب السجل). ولا يُمسح شيء من القاعدة: تبقى اللعبة لإحصائيات المدير ولسجل المعلم الآخر
-   إن شارك طلابه فيها. وكل ما هنا لا يمسّ درجات الدروس */
+   فلا تظهر في سجله ولا تُحسب في أرقام طلابه عنده (كلها تُحسب من ألعاب السجل)، وتُطرح نقاطها من «لاعب الأسبوع» في حسابات طلابه (wz). ولا يُمسح شيء من القاعدة:
+   يبقى كل شيء عند المدير، وفي سجل المعلم الآخر إن شارك طلابه في اللعبة. والحذف النهائي للمدير وحده (onAllClear). وكل ما هنا لا يمسّ درجات الدروس */
 const onLgHid = (lg, id, at) => !!(lg && ((lg.x && lg.x[id]) || (lg.t && at && at <= lg.t && !(lg.k && lg.k[id]))));
 async function onLogDel(G) {   /* G: ألعاب بعينها، أو null: السجل كله */
   const p = `cfg/${TD.view}/lg`, live = new Set(Object.values(await ON.db.get('on') || {})), now = ON.db.now(), old = await ON.db.get(p) || {}; let n = null, kept = false;
   if (!G) { n = {t:now, k:{}}; for (const id of live) n.k[id] = true; if (Object.keys(n.k).length > 200) n.k = {}; kept = ((ON.LG || {}).L || []).some(g => live.has(g.id)); }
   else { const x = {}; for (const k in old.x || {}) if (old.x[k] > now - 40 * 86400000) x[k] = old.x[k];   /* أطول فترة تُعرض 30 يوماً */
     for (const g of G) if (live.has(g.id)) kept = true; else x[g.id] = g.at || now; n = Object.assign({}, old, {x}); }
-  await ON.db.set(p, n); ON.lgO = ''; ON.lu = ''; toast('✅ حُذف' + (kept ? '، وبقيت اللعبة الجارية الآن: احذفها بعد انتهائها' : ''), kept ? 6000 : 0); onLogLoad();
+  await ON.db.set(p, n); await (G ? onWkCut(G.filter(g => !live.has(g.id))) : onWkZero(myClasses())); ON.lgO = ''; ON.lu = ''; toast('✅ حُذف' + (kept ? '، وبقيت اللعبة الجارية الآن: احذفها بعد انتهائها' : ''), kept ? 6000 : 0); onLogLoad();
+}
+/* تصفير نقاط الأسبوع (الحالي والماضي) لشعب كاملة: ما جُمع حتى الآن يصير ممسوحاً، وما يُكسب بعده يُعدّ من الصفر */
+async function onWkZero(C) {
+  const now = ON.db.now(), W = [onWeek(now), onWeek(now, 1)];
+  await Promise.all(C.map(async c => { const k = onKey(TD.view, c), w = {}; for (const q of W) { const V = await ON.db.get(`wk/${k}/${q}`) || {}; for (const id in V) if (V[id] && +V[id].p > 0) (w[q] = w[q] || {})[id] = +V[id].p; } await ON.db.set(`cfg/${TD.view}/wz/${k}`, {t:now, w}); }));
+}
+/* حذف ألعاب بعينها: تُطرح نقاطها وحدها (إلا ما كُسب قبل آخر تصفير، فقد مُسح معه)، ولا يُطرح أكثر مما عند الطالب */
+async function onWkCut(G) {
+  const now = ON.db.now(), W = [onWeek(now), onWeek(now, 1)], Z = await ON.db.get(`cfg/${TD.view}/wz`) || {}, M = {};
+  for (const g of G) for (const v of g.PL) { if (v.tid !== TD.view || v.t || v.pv || !v.cls || !(+v.p > 0)) continue; const k = onKey(TD.view, v.cls), q = onWeek(v.end); if (!W.includes(q) || v.in <= ((Z[k] || {}).t || 0)) continue; const m = M[k] = M[k] || {}; (m[q] = m[q] || {})[v.by] = (m[q][v.by] || 0) + +v.p; }
+  await Promise.all(Object.keys(M).map(async k => { const o = Z[k] || {}, w = {}; for (const q of W) { const V = await ON.db.get(`wk/${k}/${q}`) || {}, b = Object.assign({}, (o.w || {})[q]), m = M[k][q] || {}; for (const id in m) b[id] = Math.min(+(V[id] || {}).p || 0, (b[id] || 0) + m[id]); for (const id in b) if (!b[id]) delete b[id]; w[q] = b; } await ON.db.set(`cfg/${TD.view}/wz/${k}`, {t:o.t || 0, w}); }));
 }
 const onGames = n => onNum(n, 'لعبة واحدة', 'لعبتان', 'ألعاب', 'لعبة');
 async function onLogClear() {
   try {
     const id = [false, TD.view, ON.rng || '0'].join(), f = ON.lc || '', L = (ON.LG && ON.LG.id === id ? ON.LG.L : []).filter(g => !f || (g.type === 'all' ? g.PL.some(x => x.tid === TD.view && x.cls === f) : (g.cls || []).includes(f)));
-    const k = await askDelete('حذف السجل وتصفير الأرقام', ['الألعاب وأوقاتها ونتائجها', 'أرقام الطلاب في السجل: الألعاب، ومدة اللعب، والإجابات الصحيحة والخاطئة', 'درجات الدروس لا تتغيّر'], [
+    const k = await askDelete('حذف السجل وتصفير الأرقام', ['الألعاب وأوقاتها ونتائجها', 'أرقام الطلاب في السجل: الألعاب، ومدة اللعب، والإجابات الصحيحة والخاطئة', 'نقاط هذه الألعاب في «لاعب الأسبوع» عند طلابك', 'تُزال من حسابك وحسابات طلابك، ودرجات الدروس لا تتغيّر'], [
       ...(L.length ? [['p', `سجل ${onRngTxt()}${f ? ' · ' + esc(f) : ''}`, onGames(L.length) + ' فقط، ويبقى غيرها']] : []), ['all', 'السجل كله', 'كل الألعاب منذ البداية حتى الآن، لكل الشعب', 1]]);
     if (k) await onLogDel(k === 'all' ? null : L);
   } catch (e) { console.error(e); toast(errMsg(e)); }
 }
 async function onLogDel1(rid) {
   const g = ((ON.LG || {}).L || []).find(x => x.id === rid); if (!g) return;
-  try { if (await askDelete('حذف لعبة من السجل', [onKind(g) + ' · ' + onClsTxt(g), fmtDate(g.at), 'دخلها: ' + g.cnt], [['y', 'حذف اللعبة', 'تُحذف من السجل، وتنقص أرقامها من مجموع كل طالب دخلها', 1]])) await onLogDel([g]); } catch (e) { console.error(e); toast(errMsg(e)); }
+  try { if (await askDelete('حذف لعبة من السجل', [onKind(g) + ' · ' + onClsTxt(g), fmtDate(g.at), 'دخلها: ' + g.cnt], [['y', 'حذف اللعبة', 'تُزال من حسابك وحسابات طلابك، وتنقص أرقامها من مجموع كل طالب دخلها', 1]])) await onLogDel([g]); } catch (e) { console.error(e); toast(errMsg(e)); }
 }
-/* نقاط لاعب الأسبوع للشعبة (wk): الأسبوع الحالي والماضي معاً. تحذفها قواعد القاعدة لصاحب الشعبة وللمدير */
+/* نقاط لاعب الأسبوع: الحالي والماضي معاً */
 async function onWkClear() {
   const C = myClasses(); if (!C.length) return toast('لا توجد شعب');
-  try { const k = await askDelete('تصفير لاعب الأسبوع', ['متصدر هذا الأسبوع', 'لاعب الأسبوع الماضي', 'يبدأ العدّ من الصفر، ولا يتغيّر سجل اللعب'], [...C.map((c, i) => ['c' + i, esc(c), 'هذه الشعبة وحدها']), ...(C.length > 1 ? [['all', 'كل الشعب', 'لا يمكن التراجع.', 1]] : [])]); if (!k) return;
-    for (const c of k === 'all' ? C : [C[+k.slice(1)]]) await ON.db.del('wk/' + onKey(TD.view, c)); toast('✅ صُفّرت النقاط');
+  try { const k = await askDelete('تصفير لاعب الأسبوع', ['متصدر هذا الأسبوع', 'لاعب الأسبوع الماضي', 'يبدأ العدّ من الصفر، ولا يتغيّر سجل اللعب'], [...C.map((c, i) => ['c' + i, esc(c), 'هذه الشعبة وحدها']), ...(C.length > 1 ? [['all', 'كل الشعب', 'كل شعبك معاً', 1]] : [])]); if (!k) return;
+    await onWkZero(k === 'all' ? C : [C[+k.slice(1)]]); toast('✅ صُفّرت النقاط');
   } catch (e) { console.error(e); toast(errMsg(e)); }
+}
+/* ---- المدير وحده: حذف جميع بيانات الأونلاين نهائياً (قواعد القاعدة لا تسمح به لغيره) ----
+   تُمسح log و loga و logt و wk، ومعها ما كتبه المعلمون عن مسحهم (lg و wz). تبقى خيارات المعلمين والشعب، والألعاب الجارية الآن */
+function onAllClear() {
+  if (!isAdmin()) return; const li = t => `<li>${t}</li>`;
+  openModal(`<h3 style="margin-top:0;color:#dc2626">⚠️ تحذير: حذف جميع بيانات الأونلاين</h3>
+    <p style="margin:6px 0"><b>سيُحذف نهائياً من المنصة كلها، عند كل المدارس والمعلمين والطلاب:</b></p>
+    <ul style="margin:6px 0;padding-inline-start:22px;line-height:1.8">${li('كل الألعاب المسجَّلة وأوقاتها ونتائجها') + li('إجابات الطلاب في الألعاب') + li('إحصائيات أونلاين كلها') + li('سجل اللعب عند كل معلم') + li('نقاط «لاعب الأسبوع» لكل الشعب')}</ul>
+    <p style="margin:6px 0">لا تتغيّر درجات الدروس، ولا الحسابات، ولا خيارات المعلمين.</p>
+    <p style="margin:8px 0;padding:10px 12px;border-radius:12px;background:#dc2626;color:#fff;font-weight:700">لا يمكن التراجع عن هذا الحذف أبداً، ولا استرجاع ما حُذف.</p>
+    <label class="onck"><input type="checkbox" id="onAllOk" onchange="$('#onAllGo').disabled=!this.checked"> فهمت التحذير، وأريد حذفها نهائياً</label>
+    <button class="btn red" id="onAllGo" disabled style="display:block;width:100%;margin:10px 0 8px" onclick="onAllGo(this)">🗑 احذف جميع البيانات نهائياً</button><button class="btn ghost" style="width:100%" onclick="closeModal()">إلغاء</button>`);
+}
+async function onAllGo(b) {
+  if (!isAdmin() || !$('#onAllOk') || !$('#onAllOk').checked) return; b.disabled = true; b.textContent = '⏳ جارٍ الحذف…';
+  try {
+    const db = ON.db, [on, L, C, D] = await Promise.all(['on', 'log', 'cfg', 'dir'].map(async p => await db.get(p) || {})), live = new Set(Object.values(on)), K = new Set(), all = f => Promise.all(f.map(p => db.del(p)));
+    for (const t in D) for (const c of Object.values((D[t] || {}).cls || {})) K.add(onKey(t, c));
+    for (const t in C) for (const k in (C[t] || {}).wz || {}) K.add(k);
+    let keep = false; const A1 = [], A2 = [];
+    for (const d in L) { const ids = Object.keys(L[d]), hot = ids.filter(id => live.has(id) && L[d][id].g); if (hot.length) keep = true;
+      for (const id of ids) { const x = L[d][id]; for (const v of Object.values(x.s || {})) if (v && v.tid && v.cls) K.add(onKey(v.tid, v.cls)); if (hot.includes(id)) continue; A1.push(`loga/${d}/${id}`); for (const t in x.tids || {}) if (t !== 'none') A1.push(`logt/${t}/${d}/${id}`); A2.push(`log/${d}/${id}`); } }
+    /* لا لعبة جارية: تُمسح الأقسام دفعة واحدة. وإلا فلعبةً لعبةً ما عداها. والفهرس الأول (log) آخراً: إن انقطع الحذف في وسطه أمكن إكماله بالضغط مرة أخرى */
+    await all([...K].map(k => 'wk/' + k)); await all(Object.keys(C).flatMap(t => ['lg', 'wz'].filter(k => (C[t] || {})[k]).map(k => `cfg/${t}/${k}`)));
+    if (keep) { await all(A1); await all(A2); } else { await all(['loga', 'logt']); await db.del('log'); }
+    closeModal(); toast('✅ حُذفت جميع بيانات الأونلاين' + (keep ? '، وبقيت الألعاب الجارية الآن: احذفها بعد انتهائها' : ''), 6000); ON.fs = ''; onLogLoad();
+  } catch (e) { console.error(e); toast('لم يكتمل الحذف: ' + errMsg(e) + ' — اضغط الزر مرة أخرى', 7000); b.disabled = false; b.textContent = '🗑 احذف جميع البيانات نهائياً'; }
 }
 /* ---- المعلم ---- */
 const onAnsBtn = v => ((v.c || 0) + (v.w || 0) ? `<button class="btn sm" onclick="onAnsOpen(${A(v.g.day)},${A(v.g.id)},${A(v.sid)})">📝 الإجابات</button>` : '—');
@@ -1093,7 +1135,7 @@ function onTLogView(L, chips) {
   if (v === 'g') { const G = L.filter(g => (g.type === 'all' ? g.PL.some(x => x.tid === TD.view && (!f || x.cls === f)) : !f || (g.cls || []).includes(f))); if (!G.length) return bar + '<p>لا توجد ألعاب مسجَّلة في هذه الفترة.</p>';
     return bar + G.slice(0, 60).map(g => { const op = ON.lgO === g.id, T = g.type !== 'solo', al = g.type === 'all', nm = al ? g.tn || {} : {a:g.type === 'vs' ? (g.cls || [])[0] : 'الأزرق', b:g.type === 'vs' ? (g.cls || [])[1] : 'الأحمر'}, hasP = g.PL.some(x => x.p != null), pv = x => (x.p != null ? +x.p || 0 : (x.c || 0) * (hasP ? ON_PT.ok : 1)), pts = t => g.PL.filter(x => x.tm === t).reduce((s, x) => s + pv(x), 0);   /* لعبة سُجّلت قبل النقاط (البند 40): نتيجتها عدد الإجابات الصحيحة كما كانت */
       const tms = al ? [...new Set(g.PL.map(x => x.tm).filter(Boolean))].sort((x, y) => pts(y) - pts(x) || onTmI(x) - onTmI(y)) : ['a', 'b'], win = al && !g.live && tms.length > 1 && pts(tms[0]) > pts(tms[1]) ? tms[0] : '';
-      return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : al ? '🏆 ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : `<button class="btn sm red" title="حذف هذه اللعبة من السجل" onclick="onLogDel1(${A(g.id)})">🗑 حذف</button>`}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ' · ' + tms.map(t => `<span class="ogp ${al ? 'tc' : t}"${al ? ` style="--tc:${onCol(t)}"` : ''}>${t === win ? '🏆 ' : ''}${esc(nm[t] || '')}: ${pts(t)}</span>`).join(' ') : ''}</p>
+      return `<div class="card oncard"><div class="row" style="justify-content:space-between"><b>${g.type === 'vs' ? '⚔️ ' : al ? '🏆 ' : '🎮 '}${esc(onKind(g))} · ${esc(onClsTxt(g))}</b>${g.live ? '<span class="chip done">🟢 جارية</span>' : !onLogMine() ? '' : `<button class="btn sm red" title="حذف هذه اللعبة من السجل" onclick="onLogDel1(${A(g.id)})">🗑 حذف</button>`}</div><p style="margin:4px 0">🕐 فُتحت: <b>${fmtDate(g.at)}</b> · فتحها: <b>${esc(g.byN || '')}</b> · المدة: <b>${g.play ? onDur(g.play) : 'لم تبدأ'}</b> · دخلها: <b>${g.cnt}</b>${T && g.cnt ? ' · ' + tms.map(t => `<span class="ogp ${al ? 'tc' : t}"${al ? ` style="--tc:${onCol(t)}"` : ''}>${t === win ? '🏆 ' : ''}${esc(nm[t] || '')}: ${pts(t)}</span>`).join(' ') : ''}</p>
         ${g.PL.length ? `<button class="btn sm ${op ? 'ghost' : ''}" onclick="ON.lgO=${op ? "''" : A(g.id)};onTRender(true)">${op ? '▲ إخفاء الطلاب' : '👥 الطلاب ونتائجهم'}</button>${op ? onTbl(['الاسم', 'الشعبة', ...(T && !al ? ['الفريق'] : []), 'دخل', 'خرج', 'مدة اللعب', ...(hasP ? ['النقاط'] : []), '✅', '❌', 'الإجابات'], g.PL.slice().sort((a, b) => pv(b) - pv(a) || (b.c || 0) - (a.c || 0)).map(x => [`<b>${esc(x.n)}</b>${x.t ? ' <small>(معلم)</small>' : x.pv ? ' <small>(حساب خاص)</small>' : ''}`, esc(x.cls || '—'), ...(T && !al ? [esc(nm[x.tm] || '—')] : []), fmtDate(x.in), onEnd(x, x.end), x.play ? onDur(x.play) : 'انتظار فقط', ...(hasP ? [`<b>${pv(x)}</b>`] : []), x.c || 0, x.w || 0, onAnsBtn(x)])) : ''}` : ''}</div>`; }).join('') + (G.length > 60 ? `<p class="note">تظهر أحدث 60 لعبة من ${G.length}. اختر فترة أقصر.</p>` : ''); }
   const M = {}; L.forEach(g => g.PL.forEach(x => { if (x.t || x.tid !== TD.view || (f && x.cls !== f)) return; const m = M[x.u] = M[x.u] || {u:x.u, n:x.n, cls:x.cls, S:[], G:new Set(), play:0, c:0, w:0, last:0}; m.S.push(x); m.G.add(g.id); m.play += x.play; m.c += x.c || 0; m.w += x.w || 0; m.last = Math.max(m.last, x.in); }));
   const R = Object.values(M).sort((a, b) => b.c - a.c || b.play - a.play), one = ON.lu && M[ON.lu];
